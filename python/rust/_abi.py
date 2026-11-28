@@ -156,15 +156,45 @@ class _Fallback:
     def vapor_permission_poll(self, code): return -1
 
 
+def _loaded_libvapor_path() -> str | None:
+    """从 /proc/self/maps 找出进程里已加载的 libvapor.so 绝对路径。
+
+    Android 上 libvapor.so 由 Java 的 System.loadLibrary 从 /data/app/.../lib/arm/
+    加载，并不在 Python 的搜索目录里。用裸 soname 走 dlopen 未必能命中，而直接
+    dlopen 这份已加载的绝对路径会返回同一个句柄——保证 Python 与做 EGL 上屏的是
+    同一份 STATE，否则 Python 会在另一份（回退）帧缓冲上绘制，永远不上屏（黑屏）。
+    """
+    try:
+        with open("/proc/self/maps", "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                if "/libvapor.so" not in line:
+                    continue
+                # maps 行格式：addr perms offset dev inode  pathname（路径可能含空格）
+                parts = line.rstrip("\n").split(None, 5)
+                if len(parts) < 6:
+                    continue
+                path = parts[5].strip()
+                if path.startswith("/") and os.path.exists(path):
+                    return path
+    except OSError:
+        pass
+    return None
+
+
 def _candidate_paths() -> list[str]:
     env = os.environ.get("VAPOR_NATIVE_LIB")
     paths = []
     if env:
         paths.append(env)
+    # 最优先：进程已加载的那份 libvapor.so（Android 关键）。
+    loaded = _loaded_libvapor_path()
+    if loaded:
+        paths.append(loaded)
     here = os.path.dirname(os.path.abspath(__file__))
     for name in ("libvapor.so", "libvapor.dll", "libvapor.dylib"):
         paths.append(os.path.join(here, name))
         paths.append(os.path.join(here, "..", name))
+    # 裸 soname 交给系统动态链接器按名称查找（不能当普通文件路径判断存在性）。
     paths += ["libvapor.so", "/data/local/tmp/libvapor.so"]
     return paths
 
@@ -178,7 +208,11 @@ def _load():
     if _LIB is not None:
         return _LIB
     for p in _candidate_paths():
-        if not os.path.exists(p):
+        # 裸 soname（如 "libvapor.so"）不是文件路径，交给 dlopen 按名称/搜索路径解析；
+        # 只有真实路径才用 os.path.exists 预过滤。此前把裸 soname 也过滤掉，导致
+        # Android 上永远不会尝试加载已安装的 libvapor.so，静默掉进内存回退（黑屏）。
+        is_bare = "/" not in p and "\\" not in p
+        if not is_bare and not os.path.exists(p):
             continue
         try:
             lib = ctypes.CDLL(p)
@@ -188,6 +222,8 @@ def _load():
         except OSError as exc:  # pragma: no cover
             print(f"[rust.Vapor] 加载 {p} 失败: {exc}", file=sys.stderr)
     USING_FALLBACK = True
+    print("[rust.Vapor] 警告：未找到原生 libvapor.so，使用纯 Python 内存回退（不会上屏）",
+          file=sys.stderr)
     _LIB = _Fallback()
     return _LIB
 
