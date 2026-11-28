@@ -4,64 +4,22 @@
 供文档 1 的 ``build_app(routes=...)`` 注入 ``VaporShell``。
 
 本文件只读 import 前三份文档与库组件，不修改任何现有文件；颜色字段只写
-主题角色名，绝不写 hex。文档 3 尚未落地时用同名占位场景兜底，合入后自动
-切换到真实实现。
+主题角色名，绝不写 hex。
 """
 
 from __future__ import annotations
 
 from Vapor import core
-from Vapor.theme import current_theme  # noqa: F401  只读，路由/数据不写主题
 from Vapor.ui import Component
-from Vapor.ui.a11y import Role as A11yRole, set_a11y
 from Vapor.vos.apps import (
     MdCalculatorApp,
     MdClockApp,
     MdGalleryApp,
     MdSettingsApp,
 )
-from Vapor.vos_base.cjk import type_style
 
 from .screens.home import HomeScreen
-
-try:  # 文档 3：系统交互场景
-    from .screens.system import (  # type: ignore
-        LockScreenScene,
-        RecentsScreen,
-        ShadeScreen,
-    )
-except Exception:  # pragma: no cover - 文档 3 未合入时的占位场景
-    def _fallback_scene(name, title):
-        def build(r, props, slots):
-            root = r.element("view", {
-                "dir": "column", "w": "100%", "h": "100%",
-                "align": "center", "justify": "center", "gap": 8, "padding": 24,
-            })
-            r.bind_attr(root, "bg", lambda: current_theme().role("surface"))
-
-            node = r.text(title)
-            node.props["size"] = type_style("titleLarge", lang="zh")["fontSize"]
-            r.bind_attr(node, "color", lambda: current_theme().role("onSurface"))
-            root.add(node)
-
-            hint = r.text("场景实现待文档 3 合入")
-            hint.props["size"] = type_style("bodyMedium", lang="zh")["fontSize"]
-            r.bind_attr(hint, "color",
-                        lambda: current_theme().role("onSurfaceVariant"))
-            root.add(hint)
-
-            set_a11y(root, role=A11yRole.TEXT, label=title)
-            return [root]
-
-        return type(name, (Component,), {
-            "name": name,
-            "props": {"on_open": None},
-            "build": staticmethod(build),
-        })
-
-    ShadeScreen = _fallback_scene("ShadeScreen", "通知中心")
-    LockScreenScene = _fallback_scene("LockScreenScene", "锁屏")
-    RecentsScreen = _fallback_scene("RecentsScreen", "最近任务")
+from .screens.system import LockScreenScene, RecentsScreen, ShadeScreen
 
 __all__ = [
     "sample_apps",
