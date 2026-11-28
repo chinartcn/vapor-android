@@ -12,6 +12,9 @@ concurrency:
   group: android-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: write
+
 jobs:
   pyext:
     name: PyO3 extensions (arm64-v8a / armeabi-v7a)
@@ -142,3 +145,10 @@ jobs:
           name: vapor-apks
           path: build/output/*.apk
           if-no-files-found: warn
+      - name: 发布 APK 到 Release（公开直链下载）
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-latest
+          name: Vapor Android 最新构建
+          prerelease: true
+          files: build/output/*.apk
