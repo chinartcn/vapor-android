@@ -238,7 +238,9 @@ def system_fonts(limit=3) -> list:
     """按优先级加载存在的系统字体（最多 limit 个）。"""
     if not available():
         return []
+    import time as _t
     found = []
+    t0 = _t.monotonic()
     for spec in _extra_candidates() + SYSTEM_FONT_CANDIDATES:
         if len(found) >= limit:
             break
@@ -249,6 +251,9 @@ def system_fonts(limit=3) -> list:
             found.append(load(path, index))
         except Exception as exc:  # 字体损坏 / 不支持的格式
             print(f"[Vapor.font] 跳过 {path}: {exc}", file=sys.stderr)
+    if found:
+        print(f"[Vapor.font] 加载 {len(found)} 个字体用时 {( _t.monotonic() - t0)*1000:.0f}ms: "
+              + ", ".join(f.path for f in found), file=sys.stderr)
     return found
 
 
@@ -258,7 +263,9 @@ def default_font():
         return _STACK_CACHE["stack"]
     if _STACK_CACHE["failed"] or not available():
         return None
-    fonts = system_fonts()
+    # 单个 CJK 字体（如 Noto Sans CJK）已同时覆盖中文与拉丁，多字体叠加只会
+    # 成倍增加解析体积。低端机上每多加载一个 20MB 级 TTC 就多耗数秒启动时间。
+    fonts = system_fonts(limit=1)
     if not fonts:
         _STACK_CACHE["failed"] = True
         return None

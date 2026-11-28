@@ -46,6 +46,7 @@ class App:
     # ---- 生命周期 ----
 
     def mount(self):
+        _t0 = time.monotonic()
         if self.surface is None:
             self.surface = Surface(self.width, self.height)
         self.width, self.height = self.surface.width, self.surface.height
@@ -60,6 +61,7 @@ class App:
         self.root.key = "root"
         core.flush_jobs()
         self.tick()
+        print(f"[vapor] mount 首帧用时 {(time.monotonic() - _t0)*1000:.0f}ms", flush=True)
         return self
 
     def registry_component(self, comp):
