@@ -13,7 +13,7 @@ from .input import Event, PointerRouter
 from .layout import layout
 from .navigation import Navigator, _resolve_navigator, close_app_navigators
 from .paint import _paint_node
-from .renderer import Renderer, _warn, flush_dirty
+from .renderer import Renderer, _warn, flush_dirty, has_pending_dirty
 
 __all__ = ["App", "on_tick", "create_app", "mount"]
 
@@ -120,11 +120,41 @@ class App:
     def run(self):
         self._running = True
         frame = 1.0 / max(1, self.fps)
+        # 帧耗时统计：每 ~2s 打一行，便于在真机日志里确认是否还在满帧重绘。
+        stat_t0 = time.monotonic()
+        stat_frames = 0
+        stat_renders = 0
+        stat_ms = 0.0
         try:
             while self._running:
                 start = time.monotonic()
                 self._poll_events()
-                self.tick(start)
+                # 空闲跳过：本帧只有确实存在变化（输入 / 动画 / 惯性 / 响应式任务 /
+                # 主动请求重绘）时才全树 layout + 重绘 + 上传。否则只跑一次空的任务
+                # 队列。低端机上这一步能把空闲 CPU 从「每帧全屏重绘」降到接近 0，
+                # 输入线程不再被渲染线程饿死，点击响应随之上来。
+                needs = (
+                    self._dirty
+                    or bool(self._animations)
+                    or self.pointer.state is not None
+                    or self.pointer.fling is not None
+                    or core.has_pending_jobs()
+                    or has_pending_dirty()
+                )
+                if needs:
+                    t_render = time.monotonic()
+                    self.tick(start)
+                    stat_ms += (time.monotonic() - t_render) * 1000.0
+                    stat_renders += 1
+                else:
+                    core.flush_jobs()
+                stat_frames += 1
+                now = time.monotonic()
+                if now - stat_t0 >= 2.0:
+                    avg = stat_ms / stat_renders if stat_renders else 0.0
+                    print(f"[vapor] frames={stat_frames} rendered={stat_renders} "
+                          f"avgRender={avg:.1f}ms", flush=True)
+                    stat_t0, stat_frames, stat_renders, stat_ms = now, 0, 0, 0.0
                 elapsed = time.monotonic() - start
                 if elapsed < frame:
                     time.sleep(frame - elapsed)
@@ -136,16 +166,22 @@ class App:
         self._running = False
 
     def _poll_events(self):
-        """把 rust.Vapor 的事件队列翻译成手势层事件（用 poll_touch 拿归一化数据）。"""
+        """把 rust.Vapor 的事件队列翻译成手势层事件（用 poll_touch 拿归一化数据）。
+
+        返回本帧处理的事件数；有事件就标记需要重绘（帧循环据此唤醒渲染）。
+        """
+        count = 0
         try:
             import rust.Vapor as rv
         except Exception:
-            return
+            return 0
         try:
             while True:
                 ev = rv.poll_touch()
                 if ev is None:
                     break
+                count += 1
+                self._dirty = True
                 now = self._event_time(ev.timestamp_ms)
                 if ev.kind == "key":
                     if ev.action == 0:
@@ -165,6 +201,7 @@ class App:
                 )
         except Exception:
             pass
+        return count
 
     # ---- 手势 / 按键入口（原生事件、测试、桌面模拟都走这里） ----
 

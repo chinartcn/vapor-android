@@ -484,6 +484,14 @@ def flush_jobs() -> None:
         tick._run()
 
 
+def has_pending_jobs() -> bool:
+    """是否有排队的 watch 回调 / next_tick：为空说明本帧没有响应式更新要落地。
+
+    供帧循环做「空闲跳过」判断——没有任何待办时不必每帧全树重绘。
+    """
+    return bool(_jobs) or bool(_ticks)
+
+
 def watch(source, cb: Callable[[Any, Any], None], immediate: bool = False, deep: bool = False):
     """侦听 ref / getter / reactive 对象；返回停止函数。
 

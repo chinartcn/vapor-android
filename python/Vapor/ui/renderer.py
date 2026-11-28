@@ -48,6 +48,11 @@ def flush_dirty():
     for x, y, w, h in pending:
         ledger.mark_rect(x, y, w, h)
 
+
+def has_pending_dirty() -> bool:
+    """是否有帧外累积、尚未落账的响应式脏区（供帧循环判断是否需要重绘）。"""
+    return bool(_PENDING_RECTS)
+
 __all__ = [
     "Renderer", "Component", "define_component", "register", "COMPONENTS",
     "STRICT_MISSING_COMPONENTS",
