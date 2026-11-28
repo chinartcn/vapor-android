@@ -42,6 +42,7 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
     private native void nativePermissionResult(int code, boolean granted);
 
     private RenderThread renderThread;
+    private Thread initThread;
     private volatile boolean running = false;
 
     @Override
@@ -242,17 +243,28 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
 
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
-        Surface surface = holder.getSurface();
-        int w = holder.getSurfaceFrame().width();
-        int h = holder.getSurfaceFrame().height();
-        File files = getFilesDir();
-        nativeInit(surface, w, h,
-                   getResources().getDisplayMetrics().density,
-                   new File(files, "app").getAbsolutePath(),
-                   files.getAbsolutePath());
+        final Surface surface = holder.getSurface();
+        final int w = holder.getSurfaceFrame().width();
+        final int h = holder.getSurfaceFrame().height();
+        final File files = getFilesDir();
+        final float density = getResources().getDisplayMetrics().density;
+        final String appDir = new File(files, "app").getAbsolutePath();
+        final String privateDir = files.getAbsolutePath();
+
+        // 不能占用 UI 线程：nativeInit 会执行 main.py，而应用入口通常在
+        // app.run() 里持续 tick（阻塞循环）。同步调用会让 UI 线程永远不返回，
+        // Surface 首帧无法提交，表现为一直停在 Splash / 黑屏。
         running = true;
-        renderThread = new RenderThread();
-        renderThread.start();
+        initThread = new Thread(() -> {
+            nativeInit(surface, w, h, density, appDir, privateDir);
+            // main.py 正常返回（有限帧脚本）时，由 Java 渲染线程继续上屏；
+            // 若 main.py 自己 app.run()，则它已接管帧循环，这里不会执行。
+            if (running && renderThread == null) {
+                renderThread = new RenderThread();
+                renderThread.start();
+            }
+        }, "vapor-init");
+        initThread.start();
     }
 
     @Override
@@ -271,7 +283,11 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
             }
             renderThread = null;
         }
-        nativeShutdown();
+        // Python 还在 app.run() 时 nativeInit 尚未返回，此时销毁 GL 会和
+        // Python 侧 present 竞争；交给进程退出回收，避免崩溃。
+        if (initThread == null || !initThread.isAlive()) {
+            nativeShutdown();
+        }
     }
 
     /** 渲染线程：约 60fps 驱动 Rust 把帧缓冲上屏。 */
