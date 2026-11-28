@@ -171,7 +171,10 @@ mod gles {
         unsafe {
             let sh = glCreateShader(ty);
             let p = src.as_ptr() as *const i8;
-            glShaderSource(sh, 1, &p, std::ptr::null());
+            // &str 不是 NUL 结尾：必须显式传长度，否则部分驱动（MTK/Mali）
+            // 会读到字符串尾部之外的字节，导致本应合法的着色器编译失败。
+            let len = src.len() as i32;
+            glShaderSource(sh, 1, &p, &len);
             glCompileShader(sh);
             let mut ok = 0i32;
             glGetShaderiv(sh, GL_COMPILE_STATUS, &mut ok);
@@ -202,14 +205,29 @@ mod gles {
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE as i32);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE as i32);
 
-                let (vs_src, fs_src) = if es2 { (VS_ES2, FS_ES2) } else { (VS_ES3, FS_ES3) };
-                let vs = match compile(GL_VERTEX_SHADER, vs_src) {
+                let mut use_es2 = es2;
+                let (vs_src, fs_src) = if use_es2 { (VS_ES2, FS_ES2) } else { (VS_ES3, FS_ES3) };
+                let mut vs = match compile(GL_VERTEX_SHADER, vs_src) {
                     Ok(s) => s,
+                    Err(e) if !use_es2 => {
+                        // ES3 上下文已建立但驱动不接受 #version 300 es 时，
+                        // GLSL ES 1.00 在 ES3 上下文里仍可编译，直接降级重试。
+                        log_msg(LOG_INFO, &format!("ES3 顶点着色器失败，回退 ES2: {e}"));
+                        use_es2 = true;
+                        match compile(GL_VERTEX_SHADER, VS_ES2) {
+                            Ok(s) => s,
+                            Err(e2) => {
+                                glDeleteTextures(1, &tex);
+                                return Err(e2);
+                            }
+                        }
+                    }
                     Err(e) => {
                         glDeleteTextures(1, &tex);
                         return Err(e);
                     }
                 };
+                let fs_src = if use_es2 { FS_ES2 } else { fs_src };
                 let fs = match compile(GL_FRAGMENT_SHADER, fs_src) {
                     Ok(s) => s,
                     Err(e) => {
@@ -262,7 +280,7 @@ mod gles {
                 eglMakeCurrent(display, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
 
                 Ok(GlState {
-                    display, surface, context, window, es2,
+                    display, surface, context, window, es2: use_es2,
                     texture: tex, program: prog, vbo, tex_w: 0, tex_h: 0,
                 })
             }
@@ -356,6 +374,8 @@ mod gles {
 #[cfg(target_os = "android")]
 pub fn init_from_window(window: *mut std::ffi::c_void) {
     use gles::*;
+    // EGL/着色器日志必须赶在 vapor_init 之前可用，否则黑屏时关键诊断会丢失。
+    init_logging();
     // Surface 重建（旋转/切后台再回来）时先释放上一份 EGL/GL 资源，避免泄漏与残留状态。
     destroy();
     unsafe {
