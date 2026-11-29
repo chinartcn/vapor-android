@@ -134,6 +134,44 @@ def test_long_press_then_no_click():
     app.unmount()
 
 
+def test_click_after_idle_is_not_swallowed():
+    """空闲 >0.5s 后再点击仍须响应（防止事件轴/帧轴混用 bug 退化）。
+
+    复现真机路径：down/up 的 now 走 app._event_time()（事件轴），帧循环则用真实
+    time.monotonic()（帧轴）。修复前 _event_time 把 delta 截断到 0.1s，长时间空闲
+    后事件轴停滞，导致 ``now - t0`` 把空闲时长算成按压时长 → 误判长按 → 吞掉 click。
+    """
+    import time
+
+    long_calls = []
+    clicks = []
+
+    class Root(V.Component):
+        template = '<View w="300" h="200" @longpress="lp" @click="tap"><Text>X</Text></View>'
+
+        def setup(self, props, ctx):
+            return {"lp": lambda e: long_calls.append(1), "tap": lambda e: clicks.append(1)}
+
+    app = app_for(Root)
+
+    # 第一次点击：建立事件轴（_last_ts / _last_now）。
+    t1_ms = int(time.time() * 1000)
+    app.feed("down", 50, 50, now=app._event_time(t1_ms))
+    app.feed("up", 50, 50, now=app._event_time(t1_ms + 50))
+    assert clicks == [1], clicks
+
+    time.sleep(0.7)  # 真实空闲，超过 LONG_PRESS(0.5s)
+
+    # 空闲后第二次点击：事件时间戳真实前进 0.75s。
+    app.feed("down", 50, 50, now=app._event_time(t1_ms + 800))
+    app.pointer.update(time.monotonic())  # 帧轴用真实时钟推进（混轴关键路径）
+    app.feed("up", 50, 50, now=app._event_time(t1_ms + 850))
+
+    assert clicks == [1, 1], f"空闲后 click 被吞了: clicks={clicks}"
+    assert long_calls == [], f"误判为长按: {long_calls}"
+    app.unmount()
+
+
 def test_pointer_events_fire():
     seen = []
 

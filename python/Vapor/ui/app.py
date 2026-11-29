@@ -223,14 +223,23 @@ class App:
     # ---- 手势 / 按键入口（原生事件、测试、桌面模拟都走这里） ----
 
     def _event_time(self, ts):
-        """把事件时间戳（wall clock ms）换算到单调时间轴，保证同一帧内多个事件
-        之间的 dt 仍然正确（速度 / 长按判定依赖它）。"""
+        """把事件时间戳（wall clock ms）换算到单调时间轴。
+
+        事件自带时间戳用于保留同一帧内多个事件的真实间隔（速度 / 双击判定依赖它），
+        因此不能扔掉；但它必须与帧循环的 time.monotonic() 同步流逝 —— 否则长按判定
+        `now - t0` 会把「空闲时长」误算成「按压时长」，导致点击被误判成长按而吞掉。
+        """
         if not ts:
             return time.monotonic()
         if self._last_ts is not None:
             delta = (ts - self._last_ts) / 1000.0
-            delta = max(0.0, min(0.1, delta))
-            self._last_now = self._last_now + delta
+            if delta < 0.0 or delta > 30.0:
+                # 时钟回跳(NTP 校正) 或设备休眠唤醒：wall clock 与 monotonic
+                # 相位已漂移，重新对齐到帧轴，避免两轴脱节。
+                self._last_now = time.monotonic()
+            else:
+                # 正常流逝（哪怕空闲几分钟）必须如实累加，绝不截断上限。
+                self._last_now = self._last_now + delta
         else:
             self._last_now = time.monotonic()
         self._last_ts = ts
