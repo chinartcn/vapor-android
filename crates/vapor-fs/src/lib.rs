@@ -1,7 +1,7 @@
 //! 基础文件系统：逻辑包目录、私有目录、外部目录三处统一访问。
 //! 读操作优先逻辑包，其次私有目录；写操作落私有目录（外部目录可选）。
 
-use crate::state;
+use vapor_state as state;
 use std::ffi::{CStr, CString};
 use std::fs;
 use std::io::Write;

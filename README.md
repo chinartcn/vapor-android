@@ -17,7 +17,13 @@ vapor/
 │   ├── vapor-abi/                   # ABI 类型的 Rust 镜像（repr(C) 严格对齐）
 │   ├── vapor-log/                   # 日志：Android logcat / 本机 stderr
 │   ├── vapor-jni/                   # JNI 桥接：函数表镜像 + JSON 调用协议
-│   ├── vapor-core/                  # 核心：帧缓冲/GLES/文件系统/扩展/Python嵌入
+│   ├── vapor-state/                 # 全局运行时状态 + 帧缓冲/事件队列 + 看门狗
+│   ├── vapor-api-table/             # VaporApi 全功能函数表（传给 C 扩展）
+│   ├── vapor-fs/                    # 文件系统（逻辑包/私有/外部目录）
+│   ├── vapor-gfx/                   # GLES 3.0 上屏渲染
+│   ├── vapor-py/                    # 内嵌 CPython 3.15.2
+│   ├── vapor-ext/                   # C/Python 扩展加载
+│   ├── vapor-core/                  # 稳定 C ABI 门面 + 内置 UI（libvapor.so）
 │   ├── vapor-layout/                # 纯 Rust flex 布局内核（无依赖）
 │   ├── vapor-signals/               # PyO3 响应式内核（被 vapor-reactive 依赖）
 │   ├── vapor-raster/                # PyO3 2D 光栅化（被 vapor-reactive 依赖）

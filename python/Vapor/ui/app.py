@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from .. import core
+from .. import _native, core
 from .base import _FRAGMENT
 from .canvas import Surface
 from .colors import color
@@ -193,12 +193,8 @@ class App:
         """
         count = 0
         try:
-            import rust.Vapor as rv
-        except Exception:
-            return 0
-        try:
             while True:
-                ev = rv.poll_touch()
+                ev = _native.poll_touch()
                 if ev is None:
                     break
                 count += 1
@@ -396,13 +392,12 @@ def on_tick(fn):
 def _finish_activity():
     """Android 宿主：结束当前 Activity（桌面/无原生环境静默忽略）。"""
     try:
-        from rust import Vapor as rv
-
-        act = rv.activity()
+        act = _native.activity()
         if not act:
             return
-        from rust import jni
-
+        jni = _native.jni()
+        if jni is None:
+            return
         jni.call(int(act), "finish", "()V", [])
     except Exception:
         pass

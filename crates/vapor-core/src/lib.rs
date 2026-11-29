@@ -4,19 +4,19 @@
 //! GLES 上屏、基础 UI、文件系统、C/Python 扩展加载、内嵌 CPython。
 //! 所有平台无关逻辑在本机 x86_64 也能编译验证；Android 专属代码条件编译。
 
-pub mod state;
-pub mod fs;
-pub mod extension;
-pub mod api;
-pub mod python;
-pub mod renderer;
 pub mod ui;
 
-// 日志与 JNI 已拆成独立 crate；在 crate 根保留同名路径，供内部模块继续以
-// `crate::log` / `jni::*` / `jni_table::*` 引用。
+// 运行时各子系统已拆成独立 crate；在 crate 根保留同名路径，供内部模块与 ABI 层引用。
+pub use vapor_api_table as api;
+pub use vapor_ext as extension;
+pub use vapor_fs as fs;
+pub use vapor_gfx as renderer;
 pub use vapor_jni::jni;
 pub use vapor_jni::table as jni_table;
 pub use vapor_log as log;
+pub use vapor_py as python;
+pub use vapor_state as state;
+pub use vapor_state::watchdog;
 
 use std::ffi::{c_char, c_void, CStr};
 use std::os::raw::c_uint;
@@ -616,73 +616,7 @@ pub extern "C" fn Java_com_vapor_RendererActivity_nativeRender(_env: *mut c_void
 #[allow(non_snake_case)]
 pub extern "C" fn Java_com_vapor_RendererActivity_nativeShutdown(_env: *mut c_void, _thiz: *mut c_void) {}
 
-// ---------------------------------------------------------------------------
-// 看门狗 / 崩溃上报
-//
-// 目的：Rust/Python 崩掉之后，Java 层仍能用「不阻塞的守护线程」读到崩溃事实，
-// 弹出一个纯 Java 的全屏日志页（含 logcat + 崩溃栈），用户可直接复制。
-//
-// 设计要点：
-//   - 心跳计数器由渲染线程每完成一帧自增；Java 侧低频轮询，超时即判崩溃。
-//   - 崩溃信息（Python 加载失败 / 主动上报）写入一个固定缓冲，Java 读走。
-//   - 全部是原子/锁操作，不做 JNI 回调——避免 native 线程 attach JNIEnv 的复杂度，
-//     也保证 Rust 崩了之后 Java 侧 still alive、still readable。
-// ---------------------------------------------------------------------------
-mod watchdog {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Mutex;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    pub fn now_ms() -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0)
-    }
-
-    // 最近一次成功上屏的时间戳（ms）。渲染线程每帧更新。
-    static LAST_FRAME_MS: AtomicU64 = AtomicU64::new(0);
-    // 引擎是否已完成初始化（未初始化不算「崩溃」，守护线程应跳过）。
-    static ENGINE_READY: AtomicU64 = AtomicU64::new(0);
-    // 崩溃信息：Some(级别, 文本)。Java 侧读到后弹日志。
-    static CRASH: Mutex<Option<(i32, String)>> = Mutex::new(None);
-
-    pub fn beat() {
-        LAST_FRAME_MS.store(now_ms(), Ordering::Release);
-    }
-
-    pub fn mark_ready(v: bool) {
-        ENGINE_READY.store(if v { 1 } else { 0 }, Ordering::Release);
-    }
-
-    pub fn is_ready() -> bool {
-        ENGINE_READY.load(Ordering::Acquire) != 0
-    }
-
-    pub fn last_frame_ms() -> u64 {
-        LAST_FRAME_MS.load(Ordering::Acquire)
-    }
-
-    pub fn report(level: i32, msg: &str) {
-        let mut g = match CRASH.lock() {
-            Ok(g) => g,
-            Err(_) => return,
-        };
-        if g.is_none() {
-            *g = Some((level, msg.to_string()));
-        }
-    }
-
-    pub fn take_crash() -> Option<(i32, String)> {
-        CRASH.lock().ok().and_then(|mut g| g.take())
-    }
-
-    pub fn clear() {
-        *CRASH.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        LAST_FRAME_MS.store(now_ms(), Ordering::Release);
-        ENGINE_READY.store(0, Ordering::Release);
-    }
-}
+// 看门狗 / 崩溃上报模块已拆分到 vapor-state（`vapor_state::watchdog`）。
 
 /// 心跳：返回「最近一帧上屏距现在多少毫秒」。Java 守护线程用它判超时。
 /// 返回 0 表示引擎尚未初始化（守护线程应跳过）。

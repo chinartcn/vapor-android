@@ -254,9 +254,7 @@ class Permissions:
         """弹系统权限对话框并等待结果（阻塞，最长 timeout 秒）。"""
         if not available():
             raise SdkUnavailable("没有可用的 JNI 桥接，无法申请权限")
-        from rust.Vapor import request_permission
-
-        return bool(request_permission(permission, timeout))
+        return _native.request_permission(permission, timeout)
 
     @staticmethod
     def ensure(permission: str, timeout: float = 30.0) -> bool:

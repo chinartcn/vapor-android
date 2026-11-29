@@ -65,3 +65,66 @@ def require_native() -> None:
         raise RuntimeError(
             "缺少原生扩展: " + ", ".join(problems) + "；请用 maturin 构建并安装（见 docs/REACTIVE.md）"
         )
+
+
+# ---------------------------------------------------------------------------
+# 底层 rust.Vapor（ctypes → libvapor.so）适配
+#
+# 框架其他模块不得直接 `import rust.Vapor`；统一经由这里。无原生库时返回
+# None / 空实现，调用方无需各自 try/except ImportError。
+# ---------------------------------------------------------------------------
+_LOW = None
+_LOW_READY = False
+
+
+def low_level():
+    """返回底层 `rust.Vapor` 模块；无原生库时 None（进程内缓存）。"""
+    global _LOW, _LOW_READY
+    if not _LOW_READY:
+        try:
+            from rust import Vapor as mod
+        except Exception:
+            mod = None
+        _LOW = mod
+        _LOW_READY = True
+    return _LOW
+
+
+def jni():
+    """返回 `rust.jni` 模块；无原生库时 None。"""
+    if low_level() is None:
+        return None
+    try:
+        from rust import jni as mod
+    except Exception:
+        return None
+    return mod
+
+
+def poll_touch():
+    """取一条触摸/按键事件；无原生库或无事件时 None。"""
+    low = low_level()
+    fn = getattr(low, "poll_touch", None) if low is not None else None
+    return fn() if fn is not None else None
+
+
+def activity() -> int:
+    """当前 Android Activity 句柄；无原生库时 0。"""
+    low = low_level()
+    fn = getattr(low, "activity", None) if low is not None else None
+    return int(fn()) if fn is not None else 0
+
+
+def bitmap_font():
+    """底层内置点阵字体表；不可用时空字典。"""
+    low = low_level()
+    return getattr(low, "_FONT", {}) if low is not None else {}
+
+
+def request_permission(permission: str, timeout: float) -> bool:
+    """经原生桥申请危险权限（阻塞直到结果或超时）。"""
+    low = low_level()
+    fn = getattr(low, "request_permission", None) if low is not None else None
+    if fn is None:
+        raise RuntimeError("request_permission 需要原生 rust.Vapor")
+    return bool(fn(permission, timeout))

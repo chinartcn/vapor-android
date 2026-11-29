@@ -218,3 +218,71 @@ pub fn lock_framebuffer(out: *mut VaporFramebuffer) -> i32 {
     }
     VAPOR_OK
 }
+
+// ---------------------------------------------------------------------------
+// 看门狗 / 崩溃上报
+//
+// 目的：Rust/Python 崩掉之后，Java 层仍能用「不阻塞的守护线程」读到崩溃事实，
+// 弹出一个纯 Java 的全屏日志页（含 logcat + 崩溃栈），用户可直接复制。
+//
+// 设计要点：
+//   - 心跳计数器由渲染线程每完成一帧自增；Java 侧低频轮询，超时即判崩溃。
+//   - 崩溃信息（Python 加载失败 / 主动上报）写入一个固定缓冲，Java 读走。
+//   - 全部是原子/锁操作，不做 JNI 回调——避免 native 线程 attach JNIEnv 的复杂度，
+//     也保证 Rust 崩了之后 Java 侧 still alive、still readable。
+// ---------------------------------------------------------------------------
+pub mod watchdog {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Mutex;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    pub fn now_ms() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    }
+
+    // 最近一次成功上屏的时间戳（ms）。渲染线程每帧更新。
+    static LAST_FRAME_MS: AtomicU64 = AtomicU64::new(0);
+    // 引擎是否已完成初始化（未初始化不算「崩溃」，守护线程应跳过）。
+    static ENGINE_READY: AtomicU64 = AtomicU64::new(0);
+    // 崩溃信息：Some(级别, 文本)。Java 侧读到后弹日志。
+    static CRASH: Mutex<Option<(i32, String)>> = Mutex::new(None);
+
+    pub fn beat() {
+        LAST_FRAME_MS.store(now_ms(), Ordering::Release);
+    }
+
+    pub fn mark_ready(v: bool) {
+        ENGINE_READY.store(if v { 1 } else { 0 }, Ordering::Release);
+    }
+
+    pub fn is_ready() -> bool {
+        ENGINE_READY.load(Ordering::Acquire) != 0
+    }
+
+    pub fn last_frame_ms() -> u64 {
+        LAST_FRAME_MS.load(Ordering::Acquire)
+    }
+
+    pub fn report(level: i32, msg: &str) {
+        let mut g = match CRASH.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        if g.is_none() {
+            *g = Some((level, msg.to_string()));
+        }
+    }
+
+    pub fn take_crash() -> Option<(i32, String)> {
+        CRASH.lock().ok().and_then(|mut g| g.take())
+    }
+
+    pub fn clear() {
+        *CRASH.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        LAST_FRAME_MS.store(now_ms(), Ordering::Release);
+        ENGINE_READY.store(0, Ordering::Release);
+    }
+}

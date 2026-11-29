@@ -9,13 +9,12 @@ crate-type = ["rlib", "cdylib"]
 
 [dependencies]
 vapor-abi = { path = "../vapor-abi" }
+vapor-state = { path = "../vapor-state" }
+vapor-api-table = { path = "../vapor-api-table" }
+vapor-fs = { path = "../vapor-fs" }
+vapor-gfx = { path = "../vapor-gfx" }
+vapor-py = { path = "../vapor-py" }
+vapor-ext = { path = "../vapor-ext" }
 vapor-log = { path = "../vapor-log" }
 vapor-jni = { path = "../vapor-jni" }
 log.workspace = true
-libc.workspace = true
-serde_json.workspace = true
-serde.workspace = true
-zip.workspace = true
-
-[target.'cfg(target_os = "android")'.dependencies]
-android_logger.workspace = true

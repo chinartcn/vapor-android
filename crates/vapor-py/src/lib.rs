@@ -118,7 +118,7 @@ fn load_python() -> Result<*mut c_void, ()> {
         let c = CString::new(*name).map_err(|_| ())?;
         let h = unsafe { libc::dlopen(c.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL) };
         if !h.is_null() {
-            crate::log::log_msg(crate::log::LOG_INFO, &format!("已加载 {name}"));
+            vapor_log::log_msg(vapor_log::LOG_INFO, &format!("已加载 {name}"));
             return Ok(h);
         }
     }
@@ -135,8 +135,8 @@ pub fn py_init(app_dir: *const c_char) -> i32 {
     // 报 "error reading frozen getpath.py"。因此失败后标记 attempted，直接返回错误，
     // 不再重试，避免连锁崩溃。surface 反复创建时也能稳定不崩。
     if PY_ATTEMPTED.swap(true, Ordering::AcqRel) {
-        crate::log::log_msg(
-            crate::log::LOG_WARN,
+        vapor_log::log_msg(
+            vapor_log::LOG_WARN,
             "CPython 已尝试过初始化，跳过重复初始化（避免全局状态残留崩溃）",
         );
         return VAPOR_ERR_STATE;
@@ -144,8 +144,8 @@ pub fn py_init(app_dir: *const c_char) -> i32 {
     let handle = match load_python() {
         Ok(h) => h,
         Err(_) => {
-            crate::log::log_msg(
-                crate::log::LOG_WARN,
+            vapor_log::log_msg(
+                vapor_log::LOG_WARN,
                 "未找到 libpython3.15.so，Python 嵌入不可用（本机验证模式）",
             );
             PY_READY.store(true, Ordering::Release);
@@ -160,8 +160,8 @@ pub fn py_init(app_dir: *const c_char) -> i32 {
                 match resolve(handle, $name) {
                     Ok(f) => f,
                     Err(_) => {
-                        crate::log::log_msg(
-                            crate::log::LOG_ERROR,
+                        vapor_log::log_msg(
+                            vapor_log::LOG_ERROR,
                             &format!("CPython 缺少符号 {}，请确认 libpython 为 3.15.x", $name),
                         );
                         return VAPOR_ERR_STATE;
@@ -200,8 +200,8 @@ pub fn py_init(app_dir: *const c_char) -> i32 {
         // 导致 `import math` 直接 ModuleNotFoundError，整个 Vapor.ui 回退链崩溃）。
         let stdlib_os = format!("{builtin}/stdlib/os.py");
         if !std::path::Path::new(&stdlib_os).exists() {
-            crate::log::log_msg(
-                crate::log::LOG_ERROR,
+            vapor_log::log_msg(
+                vapor_log::LOG_ERROR,
                 &format!("内置 CPython 标准库缺失（{stdlib_os} 不存在），请检查 APK 的 assets/python/stdlib"),
             );
         }
@@ -236,8 +236,8 @@ pub fn py_init(app_dir: *const c_char) -> i32 {
         unsafe {
             libc::setenv(key.as_ptr(), val.as_ptr(), 1);
         }
-        crate::log::log_msg(
-            crate::log::LOG_INFO,
+        vapor_log::log_msg(
+            vapor_log::LOG_INFO,
             &format!("PYTHONPATH 已注入 {} 条路径", paths.len()),
         );
     }
@@ -266,18 +266,18 @@ pub fn py_init(app_dir: *const c_char) -> i32 {
             config_clear(cfg_ptr);
             if failed {
                 let msg = format!("CPython 初始化失败（已拦截，不退出进程）: {detail}");
-                crate::log::log_msg(crate::log::LOG_ERROR, &msg);
+                vapor_log::log_msg(vapor_log::LOG_ERROR, &msg);
                 // 主动上报：Java 守护线程读到后弹全屏日志（Python 崩了也能复制）。
-                crate::watchdog::report(crate::log::LOG_ERROR, &msg);
+                vapor_state::watchdog::report(vapor_log::LOG_ERROR, &msg);
                 return VAPOR_ERR_STATE;
             }
         }
-        crate::log::log_msg(crate::log::LOG_INFO, "CPython 经 PyConfig 初始化成功");
+        vapor_log::log_msg(vapor_log::LOG_INFO, "CPython 经 PyConfig 初始化成功");
     } else {
         // 降级：极少数精简版 libpython 无 PyConfig 符号，退回 Py_InitializeEx(0)。
         // 路径已通过 PYTHONPATH 注入，compat config 会读取，仍不会乱码。
         unsafe { (api.initialize)(0) };
-        crate::log::log_msg(crate::log::LOG_WARN, "PyConfig 符号缺失，降级 Py_InitializeEx(0)");
+        vapor_log::log_msg(vapor_log::LOG_WARN, "PyConfig 符号缺失，降级 Py_InitializeEx(0)");
     }
     drop(api_guard);
 
@@ -295,7 +295,7 @@ pub fn py_init(app_dir: *const c_char) -> i32 {
     }
 
     PY_READY.store(true, Ordering::Release);
-    if let Ok(mut s) = crate::state::state().lock() {
+    if let Ok(mut s) = vapor_state::state().lock() {
         s.python_ready = true;
     }
 
@@ -318,8 +318,8 @@ pub fn py_init(app_dir: *const c_char) -> i32 {
              \x20   print('[vapor] no main.py at', _mp)"
         );
         let rc = py_eval_str(&boot_code);
-        crate::log::log_msg(
-            crate::log::LOG_INFO,
+        vapor_log::log_msg(
+            vapor_log::LOG_INFO,
             &format!("main.py 自动执行完成 rc={rc} path={main_py}"),
         );
     }
@@ -331,7 +331,7 @@ fn bundled_python_home() -> String {
     // 本机验证时取环境变量或当前目录。
     #[cfg(target_os = "android")]
     {
-        let s = crate::state::state().lock().unwrap();
+        let s = vapor_state::state().lock().unwrap();
         format!("{}/python", s.private_dir.trim_end_matches('/'))
     }
     #[cfg(not(target_os = "android"))]

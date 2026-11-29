@@ -1,0 +1,8 @@
+[package]
+name = "vapor-api-table"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vapor-abi = { path = "../vapor-abi" }

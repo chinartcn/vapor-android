@@ -141,20 +141,20 @@ class Surface:
         buf = None
         w = h = 0
         if use_native:
-            try:
-                import rust.Vapor as rv
-
-                if width and height:
-                    try:
-                        rv.resize(int(width), int(height))
-                    except Exception:
-                        rv.init(width=int(width), height=int(height))
-                buf = rv.framebuffer()
-                w, h = rv.size()
-                self._rv = rv
-                self._native = True
-            except Exception:
-                buf = None
+            rv = _native.low_level()
+            if rv is not None:
+                try:
+                    if width and height:
+                        try:
+                            rv.resize(int(width), int(height))
+                        except Exception:
+                            rv.init(width=int(width), height=int(height))
+                    buf = rv.framebuffer()
+                    w, h = rv.size()
+                    self._rv = rv
+                    self._native = True
+                except Exception:
+                    buf = None
         if buf is None:
             w = int(width or 360)
             h = int(height or 640)

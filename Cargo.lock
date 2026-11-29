@@ -681,18 +681,63 @@ name = "vapor-abi"
 version = "1.0.0"
 
 [[package]]
+name = "vapor-api-table"
+version = "1.0.0"
+dependencies = [
+ "vapor-abi",
+]
+
+[[package]]
 name = "vapor-core"
 version = "1.0.0"
 dependencies = [
- "android_logger",
+ "log",
+ "vapor-abi",
+ "vapor-api-table",
+ "vapor-ext",
+ "vapor-fs",
+ "vapor-gfx",
+ "vapor-jni",
+ "vapor-log",
+ "vapor-py",
+ "vapor-state",
+]
+
+[[package]]
+name = "vapor-ext"
+version = "1.0.0"
+dependencies = [
  "libc",
  "log",
  "serde",
  "serde_json",
  "vapor-abi",
- "vapor-jni",
+ "vapor-api-table",
  "vapor-log",
+ "vapor-py",
+ "vapor-state",
+]
+
+[[package]]
+name = "vapor-fs"
+version = "1.0.0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "vapor-abi",
+ "vapor-state",
  "zip",
+]
+
+[[package]]
+name = "vapor-gfx"
+version = "1.0.0"
+dependencies = [
+ "android_logger",
+ "log",
+ "vapor-abi",
+ "vapor-log",
+ "vapor-state",
 ]
 
 [[package]]
@@ -734,10 +779,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "vapor-py"
+version = "1.0.0"
+dependencies = [
+ "libc",
+ "log",
+ "vapor-abi",
+ "vapor-log",
+ "vapor-state",
+]
+
+[[package]]
 name = "vapor-renderer"
 version = "1.0.0"
 dependencies = [
  "vapor-core",
+]
+
+[[package]]
+name = "vapor-state"
+version = "1.0.0"
+dependencies = [
+ "vapor-abi",
 ]
 
 [[package]]

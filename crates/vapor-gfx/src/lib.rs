@@ -4,14 +4,14 @@
 //! 纹理上传并绘制。Python 只写共享内存像素，GPU 绘制完全在 Rust 侧。
 //! 非 Android 目标：空实现，用于本机验证 ABI / 逻辑（不链接 EGL/GLES）。
 
-use crate::state::{State, DEFAULT_H, DEFAULT_W};
-use crate::log::{log_msg, LOG_INFO};
+use vapor_state::{State, DEFAULT_H, DEFAULT_W};
+use vapor_log::{log_msg, LOG_INFO};
 use vapor_abi::VaporRect;
 
 #[cfg(target_os = "android")]
 mod gles {
     use std::ffi::c_void;
-    use crate::log::{log_msg, LOG_INFO};
+    use vapor_log::{log_msg, LOG_INFO};
     use vapor_abi::VaporRect;
 
     pub type EGLDisplay = *mut c_void;
@@ -563,7 +563,7 @@ mod presenter {
                         gl.draw(&frame.pixels, frame.w, frame.h, None);
                         // 看门狗心跳：每成功上屏一帧打点。Java 守护线程据此判定
                         // Rust/渲染线程是否卡死或崩溃（超时弹全屏日志）。
-                        crate::watchdog::beat();
+                        vapor_state::watchdog::beat();
                     }
                 }
             })
@@ -602,7 +602,7 @@ mod presenter {
 pub fn present_regions(_regions: Option<&[VaporRect]>) {
     #[cfg(target_os = "android")]
     {
-        let snap = match crate::state::state().lock() {
+        let snap = match vapor_state::state().lock() {
             Ok(s) => (s.framebuffer.clone(), s.width, s.height),
             Err(_) => return,
         };

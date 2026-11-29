@@ -1,0 +1,12 @@
+[package]
+name = "vapor-fs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vapor-abi = { path = "../vapor-abi" }
+vapor-state = { path = "../vapor-state" }
+libc.workspace = true
+serde_json.workspace = true
+zip.workspace = true

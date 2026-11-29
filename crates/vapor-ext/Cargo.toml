@@ -1,0 +1,16 @@
+[package]
+name = "vapor-ext"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vapor-abi = { path = "../vapor-abi" }
+vapor-state = { path = "../vapor-state" }
+vapor-py = { path = "../vapor-py" }
+vapor-api-table = { path = "../vapor-api-table" }
+vapor-log = { path = "../vapor-log" }
+libc.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true

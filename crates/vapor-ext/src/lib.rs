@@ -72,7 +72,7 @@ fn current_arch() -> &'static str {
 }
 
 fn lib_dir() -> String {
-    let s = crate::state::state().lock().unwrap();
+    let s = vapor_state::state().lock().unwrap();
     let base = if !s.app_dir.is_empty() {
         &s.app_dir
     } else {
@@ -119,7 +119,7 @@ pub fn load_manifest(json: *const c_char) -> i32 {
     let manifest: AbiManifest = match serde_json::from_str(text) {
         Ok(m) => m,
         Err(e) => {
-            crate::log::log_msg(crate::log::LOG_ERROR, &format!("abi.json 解析失败: {e}"));
+            vapor_log::log_msg(vapor_log::LOG_ERROR, &format!("abi.json 解析失败: {e}"));
             return VAPOR_ERR_ARG;
         }
     };
@@ -139,8 +139,8 @@ pub fn load_manifest(json: *const c_char) -> i32 {
         let full = match safe_lib_join(&lib_dir(), &rel) {
             Some(p) => p,
             None => {
-                crate::log::log_msg(
-                    crate::log::LOG_WARN,
+                vapor_log::log_msg(
+                    vapor_log::LOG_WARN,
                     &format!("扩展路径非法（必须在 lib/ 内）: {} -> {}", e.name, rel),
                 );
                 continue;
@@ -157,13 +157,13 @@ pub fn load_manifest(json: *const c_char) -> i32 {
         match res {
             VAPOR_OK => {
                 ok += 1;
-                crate::log::log_msg(
-                    crate::log::LOG_INFO,
+                vapor_log::log_msg(
+                    vapor_log::LOG_INFO,
                     &format!("扩展已加载: {} ({})", e.name, e.kind),
                 );
             }
-            code => crate::log::log_msg(
-                crate::log::LOG_WARN,
+            code => vapor_log::log_msg(
+                vapor_log::LOG_WARN,
                 &format!("扩展加载失败: {} code={}", e.name, code),
             ),
         }
@@ -198,8 +198,8 @@ pub fn load_c(path: *const c_char, symbol: *const c_char) -> i32 {
         // 这样 vapor_ext_symbol() 通过 dlsym(RTLD_DEFAULT) 可解析到任意扩展符号。
         let handle = libc::dlopen(cpath.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL);
         if handle.is_null() {
-            crate::log::log_msg(
-                crate::log::LOG_ERROR,
+            vapor_log::log_msg(
+                vapor_log::LOG_ERROR,
                 &format!("dlopen 失败: {full} ({:?})", std::io::Error::last_os_error()),
             );
             return VAPOR_ERR_NOT_FOUND;
@@ -214,7 +214,7 @@ pub fn load_c(path: *const c_char, symbol: *const c_char) -> i32 {
             return VAPOR_ERR_NOT_FOUND;
         }
         let init: vapor_abi::VaporExtInitFn = std::mem::transmute(fnptr);
-        let api = crate::api::api_table();
+        let api = vapor_api_table::api_table();
         let rc = init(api as *const _ as *mut _);
         if rc != VAPOR_OK {
             libc::dlclose(handle);
@@ -238,7 +238,7 @@ pub fn load_py(module: *const c_char) -> i32 {
         "import importlib, sys; sys.path.insert(0, {lib:?}); importlib.import_module({name:?})",
         lib = lib_dir(),
     );
-    crate::python::py_eval_str(&code)
+    vapor_py::py_eval_str(&code)
 }
 
 /// 让任意组件按名字取全局符号（"啥都能调"的兜底通道）。

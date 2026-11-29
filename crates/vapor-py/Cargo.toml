@@ -1,0 +1,12 @@
+[package]
+name = "vapor-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vapor-abi = { path = "../vapor-abi" }
+vapor-state = { path = "../vapor-state" }
+vapor-log = { path = "../vapor-log" }
+libc.workspace = true
+log.workspace = true

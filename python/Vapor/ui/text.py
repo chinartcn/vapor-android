@@ -15,10 +15,7 @@ __all__ = [
 _TEXT_RENDERER = None
 _ACTIVE_FONT = None   # 真实字体（Vapor._ui.Font / FontStack），由 Vapor.font.install() 设置
 
-try:  # 复用 rust.Vapor 的内置 5x7 点阵（没有原生库时它自带回退实现）
-    from rust.Vapor import _FONT as _BITMAP_FONT  # type: ignore
-except Exception:  # pragma: no cover
-    _BITMAP_FONT = {}
+_BITMAP_FONT = _native.bitmap_font()
 
 
 def set_text_renderer(fn):
