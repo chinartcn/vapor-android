@@ -25,6 +25,12 @@ except ImportError:  # pragma: no cover - A 合入后走真实账本
 
 __all__ = ["layout"]
 
+# 每帧测量缓存：key=(id(node), avail_w, avail_h) -> (w, h)。
+# 之前在 layout / _intrinsic / _measure 之间对同一子树反复递归测量（且 row/column
+# 里每个孩子还各测两次 w/h），复杂度接近指数级，深树/多节点时单帧达数秒（真机
+# 实测 layout≈4.3s）。这里按节点去重，每帧清空，把布局降到每节点基本只测一次。
+_M = {}
+
 
 def _mark_box_change(node):
     """对比 prev_box 与 box：旧区域（擦除）+ 新区域（重绘）都标脏。"""
@@ -89,16 +95,24 @@ def _intrinsic(node, avail_w=0.0, avail_h=0.0):
 
 
 def _measure(node, avail_w=0.0, avail_h=0.0):
-    """节点尺寸：显式 w/h 优先，否则用内容自然尺寸。"""
+    """节点尺寸：显式 w/h 优先，否则用内容自然尺寸。结果按帧缓存。"""
+    key = (id(node), avail_w, avail_h)
+    hit = _M.get(key)
+    if hit is not None:
+        return hit
     if node.tag == _FRAGMENT:
         kids = _flow(node)
         if not kids:
-            return (0.0, 0.0)
-        return (max(_measure(k)[0] for k in kids), sum(_measure(k)[1] for k in kids))
-    auto_w, auto_h = _intrinsic(node, avail_w, avail_h)
-    w = _num(node.props.get("w"), avail_w or auto_w, None)
-    h = _num(node.props.get("h"), avail_h or auto_h, None)
-    return (auto_w if w is None else w, auto_h if h is None else h)
+            res = (0.0, 0.0)
+        else:
+            res = (max(_measure(k)[0] for k in kids), sum(_measure(k)[1] for k in kids))
+    else:
+        auto_w, auto_h = _intrinsic(node, avail_w, avail_h)
+        w = _num(node.props.get("w"), avail_w or auto_w, None)
+        h = _num(node.props.get("h"), avail_h or auto_h, None)
+        res = (auto_w if w is None else w, auto_h if h is None else h)
+    _M[key] = res
+    return res
 
 
 def _align_offset(align, free):
@@ -109,7 +123,7 @@ def _align_offset(align, free):
     return 0.0
 
 
-def layout(node, x=0.0, y=0.0, w=None, h=None):
+def _layout_rec(node, x=0.0, y=0.0, w=None, h=None):
     """递归计算并写回每个节点的 box。"""
     if w is None:
         w = _measure(node)[0]
@@ -185,14 +199,14 @@ def layout(node, x=0.0, y=0.0, w=None, h=None):
             kx = cursor + m[0]
             free_cross = inner_h - sh
             ky = inner_y + _align_offset(align, free_cross) + m[1]
-            layout(kid, kx, ky, kw, kh)
+            _layout_rec(kid, kx, ky, kw, kh)
             # 注意：主轴游标要加上 grow 分配到的空间，否则 grow 子节点会互相重叠
             cursor += sw + extra[i] + gap
         else:
             free_cross = inner_w - sw
             kx = inner_x + _align_offset(align, free_cross) + m[0]
             ky = cursor + m[1]
-            layout(kid, kx, ky, kw, kh)
+            _layout_rec(kid, kx, ky, kw, kh)
             cursor += sh + extra[i] + gap
 
     for kid in abs_kids:
@@ -205,10 +219,16 @@ def layout(node, x=0.0, y=0.0, w=None, h=None):
             mw, mh = _measure(kid, inner_w, inner_h)
             aw = mw if aw is None else aw
             ah = mh if ah is None else ah
-        layout(kid, inner_x + ax + m[0], inner_y + ay + m[1], aw, ah)
+        _layout_rec(kid, inner_x + ax + m[0], inner_y + ay + m[1], aw, ah)
 
     if node.clip and node.scroll_y:
         _shift_children(node, 0.0, -node.scroll_y)
+
+
+def layout(node, x=0.0, y=0.0, w=None, h=None):
+    """每帧布局入口：清空测量缓存（节点尺寸每帧可能变化）后递归布局。"""
+    _M.clear()
+    _layout_rec(node, x, y, w, h)
 
 
 def _shift_children(node: Node, dx: float, dy: float):
