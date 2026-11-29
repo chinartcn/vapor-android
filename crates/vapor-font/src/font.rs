@@ -42,6 +42,8 @@ pub struct Face {
     line_gap: f32,
     index: u32,
     cache: Mutex<HashMap<u64, Arc<Glyph>>>,
+    /// 字符 advance 宽度缓存（key = (char, size_key)），避免逐帧重复查 ttf-parser。
+    advance_cache: Mutex<HashMap<(u32, u64), f32>>,
 }
 
 #[inline]
@@ -75,6 +77,7 @@ impl Face {
             line_gap,
             index,
             cache: Mutex::new(HashMap::new()),
+            advance_cache: Mutex::new(HashMap::new()),
         })
     }
 
@@ -94,10 +97,23 @@ impl Face {
         if ch == '\n' {
             return 0.0;
         }
-        match self.face.glyph_index(ch) {
+        let key = (ch as u32, size_key(px));
+        if let Ok(g) = self.advance_cache.lock() {
+            if let Some(v) = g.get(&key) {
+                return *v;
+            }
+        }
+        let adv = match self.face.glyph_index(ch) {
             Some(gid) => self.face.glyph_hor_advance(gid).unwrap_or(0) as f32 * self.scale(px),
             None => px * 0.5,
+        };
+        if let Ok(mut g) = self.advance_cache.lock() {
+            if g.len() > 4096 {
+                g.clear();
+            }
+            g.insert(key, adv);
         }
+        adv
     }
 
     fn ascent_size(&self, px: f32) -> f32 {

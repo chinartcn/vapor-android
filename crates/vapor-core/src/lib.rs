@@ -181,12 +181,26 @@ pub extern "C" fn vapor_fb_clear(rgba: u32) -> i32 {
         Ok(g) => g,
         Err(_) => return VAPOR_ERR_STATE,
     };
-    let r = ((rgba >> 16) & 0xFF) as u8;
-    let g = ((rgba >> 8) & 0xFF) as u8;
-    let b = (rgba & 0xFF) as u8;
-    let a = ((rgba >> 24) & 0xFF) as u8;
-    for px in s.framebuffer.chunks_exact_mut(4) {
-        px[0] = r; px[1] = g; px[2] = b; px[3] = a;
+    // 按 32 位整字写入（小端内存布局 R,G,B,A），比逐字节循环快一个量级。
+    // 以 0xAABBGGRR 打包：低字节 R 落在帧缓冲首字节，与逐字节版本一致。
+    let r = ((rgba >> 16) & 0xFF) as u32;
+    let g = ((rgba >> 8) & 0xFF) as u32;
+    let b = (rgba & 0xFF) as u32;
+    let a = ((rgba >> 24) & 0xFF) as u32;
+    let packed = (a << 24) | (b << 16) | (g << 8) | r;
+    let len = s.framebuffer.len();
+    let n = len / 4;
+    if n > 0 {
+        let ptr = s.framebuffer.as_mut_ptr() as *mut u32;
+        if (ptr as usize) % 4 == 0 {
+            // SAFETY: 长度按 4 字节对齐切分，且已确认首地址 4 字节对齐。
+            unsafe { std::slice::from_raw_parts_mut(ptr, n) }.fill(packed);
+        } else {
+            // 极端情况下未对齐：退回逐像素写，保证正确性。
+            for px in s.framebuffer.chunks_exact_mut(4) {
+                px[0] = r as u8; px[1] = g as u8; px[2] = b as u8; px[3] = a as u8;
+            }
+        }
     }
     VAPOR_OK
 }

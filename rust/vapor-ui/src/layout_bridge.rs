@@ -7,6 +7,8 @@
 use pyo3::prelude::*;
 use pyo3::types::{PyList, PyTuple};
 
+use std::collections::HashMap;
+
 use vapor_layout::{Num, Tree, TAG_FRAGMENT, TAG_OTHER, TAG_TEXT};
 use vapor_layout::{ALIGN_CENTER, ALIGN_END, ALIGN_START, ALIGN_STRETCH};
 
@@ -24,6 +26,33 @@ fn get<'p>(d: &Bound<'p, PyAny>, key: &str) -> Option<Bound<'p, PyAny>> {
         Ok(v) if !v.is_none() => Some(v),
         _ => None,
     }
+}
+
+/// 一次性把 props 的 `items()` 抓成 Rust HashMap，把「每节点 N 次跨语言 get」
+/// 降为「1 次 items + 本地查表」。非 Mapping 或 items() 失败时返回 None，
+/// 调用方回退到逐键 `get()`，语义保持不变。
+fn props_snapshot<'p>(d: &Bound<'p, PyAny>) -> Option<HashMap<String, Bound<'p, PyAny>>> {
+    let items = d.call_method0("items").ok()?;
+    let mut m: HashMap<String, Bound<'p, PyAny>> = HashMap::new();
+    for it in items.try_iter().ok()? {
+        let it = it.ok()?;
+        let k: String = it.get_item(0).ok()?.extract().ok()?;
+        let v = it.get_item(1).ok()?;
+        m.insert(k, v);
+    }
+    Some(m)
+}
+
+/// 优先从快照查键；快照缺失时回退到 `.get(key)`。
+fn prop_get<'p>(
+    snap: Option<&HashMap<String, Bound<'p, PyAny>>>,
+    d: &Bound<'p, PyAny>,
+    key: &str,
+) -> Option<Bound<'p, PyAny>> {
+    if let Some(m) = snap {
+        return m.get(key).cloned();
+    }
+    get(d, key)
 }
 
 /// 复刻 Python `float(v or 0)`。
@@ -72,13 +101,14 @@ fn to_num(v: Option<Bound<'_, PyAny>>) -> Num {
 }
 
 /// 复刻 layout.py 的 `_padding` / `_margin`（返回 [左, 上, 右, 下]）。
-fn box4(
-    d: &Bound<'_, PyAny>,
+fn box4<'p>(
+    snap: Option<&HashMap<String, Bound<'p, PyAny>>>,
+    d: &Bound<'p, PyAny>,
     base_key: &str,
     x_key: &str,
     y_key: &str,
 ) -> PyResult<[f64; 4]> {
-    if let Some(v) = get(d, base_key) {
+    if let Some(v) = prop_get(snap, d, base_key) {
         let is_seq = v.is_instance_of::<PyList>() || v.is_instance_of::<PyTuple>();
         if is_seq {
             let mut vals: Vec<f64> = Vec::new();
@@ -96,21 +126,21 @@ fn box4(
             return Ok([vals[0], vals[1], vals[2], vals[3]]);
         }
         let p = f64_or0(&v);
-        let px = match get(d, x_key) {
+        let px = match prop_get(snap, d, x_key) {
             Some(x) => f64_or0(&x),
             None => p,
         };
-        let py = match get(d, y_key) {
+        let py = match prop_get(snap, d, y_key) {
             Some(y) => f64_or0(&y),
             None => p,
         };
         return Ok([px, py, px, py]);
     }
-    let px = match get(d, x_key) {
+    let px = match prop_get(snap, d, x_key) {
         Some(x) => f64_or0(&x),
         None => 0.0,
     };
-    let py = match get(d, y_key) {
+    let py = match prop_get(snap, d, y_key) {
         Some(y) => f64_or0(&y),
         None => 0.0,
     };
@@ -121,36 +151,38 @@ fn build_node(t: &mut Tree, node: &Bound<'_, PyAny>) -> PyResult<usize> {
     let tag: String = node.getattr("tag")?.extract()?;
     let props = node.getattr("props")?;
     let pd = &props;
+    // 一次 items() 抓全部 props，避免每节点 ~18 次跨语言 get。
+    let snap = props_snapshot(pd);
 
-    let dir_row = get(pd, "dir")
+    let dir_row = prop_get(snap.as_ref(), pd, "dir")
         .and_then(|v| v.extract::<String>().ok())
         .map(|s| s == "row")
         .unwrap_or(false);
-    let pad = box4(pd, "padding", "padding_x", "padding_y")?;
-    let margin = box4(pd, "margin", "margin_x", "margin_y")?;
-    let gap = get(pd, "gap").map(|v| f64_or0(&v)).unwrap_or(0.0);
-    let grow = get(pd, "grow").map(|v| f64_or0(&v)).unwrap_or(0.0);
-    let align = get(pd, "align")
+    let pad = box4(snap.as_ref(), pd, "padding", "padding_x", "padding_y")?;
+    let margin = box4(snap.as_ref(), pd, "margin", "margin_x", "margin_y")?;
+    let gap = prop_get(snap.as_ref(), pd, "gap").map(|v| f64_or0(&v)).unwrap_or(0.0);
+    let grow = prop_get(snap.as_ref(), pd, "grow").map(|v| f64_or0(&v)).unwrap_or(0.0);
+    let align = prop_get(snap.as_ref(), pd, "align")
         .and_then(|v| v.extract::<String>().ok())
         .map(|s| align_of(&s));
-    let mut justify = get(pd, "justify")
+    let mut justify = prop_get(snap.as_ref(), pd, "justify")
         .and_then(|v| v.extract::<String>().ok())
         .map(|s| align_of(&s))
         .unwrap_or(ALIGN_START);
     if justify == ALIGN_STRETCH {
         justify = ALIGN_START;
     }
-    let stretch = get(pd, "stretch").map(|v| truthy(&v)).unwrap_or(false);
-    let absolute = get(pd, "absolute").map(|v| truthy(&v)).unwrap_or(false);
-    let w = to_num(get(pd, "w"));
-    let h = to_num(get(pd, "h"));
-    let nx = to_num(get(pd, "x"));
-    let ny = to_num(get(pd, "y"));
-    let size = match get(pd, "size") {
+    let stretch = prop_get(snap.as_ref(), pd, "stretch").map(|v| truthy(&v)).unwrap_or(false);
+    let absolute = prop_get(snap.as_ref(), pd, "absolute").map(|v| truthy(&v)).unwrap_or(false);
+    let w = to_num(prop_get(snap.as_ref(), pd, "w"));
+    let h = to_num(prop_get(snap.as_ref(), pd, "h"));
+    let nx = to_num(prop_get(snap.as_ref(), pd, "x"));
+    let ny = to_num(prop_get(snap.as_ref(), pd, "y"));
+    let size = match prop_get(snap.as_ref(), pd, "size") {
         Some(v) => f64_or0(&v),
         None => 16.0,
     };
-    let wrap = get(pd, "wrap").map(|v| truthy(&v)).unwrap_or(false);
+    let wrap = prop_get(snap.as_ref(), pd, "wrap").map(|v| truthy(&v)).unwrap_or(false);
 
     let text_str: String = node.getattr("text")?.extract().unwrap_or_default();
     let clip: bool = node

@@ -464,10 +464,12 @@ impl Canvas {
         if src_addr == 0 || src_len < need {
             return Err(PyValueError::new_err("源缓冲为空或太小"));
         }
-        let copy: Vec<u8> =
-            unsafe { std::slice::from_raw_parts(src_addr as *const u8, need) }.to_vec();
         let (w, h) = (self.width, self.height);
-        with_pixels(self.addr, self.len, |data| {
+        let (addr, len) = (self.addr, self.len);
+        let src_end = src_addr.saturating_add(need as u64);
+        // 源与目标帧缓冲重叠时才复制兜底；否则直接借用源内存（GIL 持有期地址稳定）。
+        let overlaps = src_addr < addr.saturating_add(len as u64) && addr < src_end;
+        let blit = |data: &mut [u8], src: &[u8]| {
             for y in 0..sh {
                 let ty = dy + y;
                 if ty < 0 || ty >= h {
@@ -479,14 +481,22 @@ impl Canvas {
                         continue;
                     }
                     let si = ((y as usize) * (sw as usize) + (x as usize)) * 4;
-                    let a = ((copy[si + 3] as u32 * alpha as u32) / 255) as u8;
+                    let a = ((src[si + 3] as u32 * alpha as u32) / 255) as u8;
                     if a == 0 {
                         continue;
                     }
-                    blend_px(data, w, tx, ty, copy[si], copy[si + 1], copy[si + 2], a);
+                    blend_px(data, w, tx, ty, src[si], src[si + 1], src[si + 2], a);
                 }
             }
-        })
+        };
+        if overlaps {
+            let copy: Vec<u8> =
+                unsafe { std::slice::from_raw_parts(src_addr as *const u8, need) }.to_vec();
+            with_pixels(addr, len, |data| blit(data, &copy))
+        } else {
+            let src: &[u8] = unsafe { std::slice::from_raw_parts(src_addr as *const u8, need) };
+            with_pixels(addr, len, |data| blit(data, src))
+        }
     }
 }
 

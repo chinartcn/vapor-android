@@ -153,49 +153,62 @@ struct Ctx<'a> {
 
 impl<'a> Ctx<'a> {
     fn intrinsic(&mut self, idx: usize, aw: f64, ah: f64) -> (f64, f64) {
-        let (tag, size, wrap, text, dir_row, pad, gap) = {
+        let (tag, size, wrap, dir_row, pad, gap) = {
             let n = &self.nodes[idx];
-            (n.tag, n.size, n.wrap, n.text.clone(), n.dir_row, n.pad, n.gap)
+            (n.tag, n.size, n.wrap, n.dir_row, n.pad, n.gap)
         };
         if tag == TAG_TEXT {
+            // 直接借用节点文本，避免每帧 clone。
+            let n = &self.nodes[idx];
             if wrap && aw > 0.0 {
-                let lines = self.m.wrap_lines(&text, size, aw).max(1);
+                let lines = self.m.wrap_lines(&n.text, size, aw).max(1);
                 return (aw, lines as f64 * self.m.line_height(size));
             }
-            return (self.m.text_width(&text, size), self.m.line_height(size));
+            return (self.m.text_width(&n.text, size), self.m.line_height(size));
         }
-        let kids: Vec<usize> = self.eff[idx]
-            .iter()
-            .copied()
-            .filter(|&k| !self.nodes[k].absolute)
-            .collect();
-        if kids.is_empty() {
-            return (pad[0] + pad[2], pad[1] + pad[3]);
-        }
-        let gapn = gap * (kids.len() as f64 - 1.0);
-        if dir_row {
-            let mut w = 0.0;
-            let mut h = 0.0f64;
-            for &k in &kids {
-                let (kw, kh) = self.measure(k, aw, ah);
-                w += kw;
-                if kh > h {
-                    h = kh;
-                }
+        // 借出孩子索引 Vec 以便递归调用 `measure(&mut self)`；用完原样放回。
+        let kids = std::mem::take(&mut self.eff[idx]);
+        let mut n_flow = 0usize;
+        for &k in &kids {
+            if !self.nodes[k].absolute {
+                n_flow += 1;
             }
-            (w + gapn + pad[0] + pad[2], h + pad[1] + pad[3])
-        } else {
-            let mut w = 0.0f64;
-            let mut h = 0.0;
-            for &k in &kids {
-                let (kw, kh) = self.measure(k, aw, ah);
-                if kw > w {
-                    w = kw;
-                }
-                h += kh;
-            }
-            (w + pad[0] + pad[2], h + gapn + pad[1] + pad[3])
         }
+        let mut res = (pad[0] + pad[2], pad[1] + pad[3]);
+        if n_flow > 0 {
+            let gapn = gap * (n_flow as f64 - 1.0);
+            if dir_row {
+                let mut w = 0.0;
+                let mut h = 0.0f64;
+                for &k in &kids {
+                    if self.nodes[k].absolute {
+                        continue;
+                    }
+                    let (kw, kh) = self.measure(k, aw, ah);
+                    w += kw;
+                    if kh > h {
+                        h = kh;
+                    }
+                }
+                res = (w + gapn + pad[0] + pad[2], h + pad[1] + pad[3]);
+            } else {
+                let mut w = 0.0f64;
+                let mut h = 0.0;
+                for &k in &kids {
+                    if self.nodes[k].absolute {
+                        continue;
+                    }
+                    let (kw, kh) = self.measure(k, aw, ah);
+                    if kw > w {
+                        w = kw;
+                    }
+                    h += kh;
+                }
+                res = (w + pad[0] + pad[2], h + gapn + pad[1] + pad[3]);
+            }
+        }
+        self.eff[idx] = kids;
+        res
     }
 
     fn measure(&mut self, idx: usize, aw: f64, ah: f64) -> (f64, f64) {
@@ -204,21 +217,22 @@ impl<'a> Ctx<'a> {
             return *v;
         }
         let res = if self.nodes[idx].tag == TAG_FRAGMENT {
-            let kids = self.eff[idx].clone();
-            if kids.is_empty() {
-                (0.0, 0.0)
-            } else {
+            let kids = std::mem::take(&mut self.eff[idx]);
+            let mut res = (0.0, 0.0);
+            if !kids.is_empty() {
                 let mut mw = 0.0f64;
                 let mut mh = 0.0;
-                for k in kids {
+                for &k in &kids {
                     let (w, h) = self.measure(k, 0.0, 0.0);
                     if w > mw {
                         mw = w;
                     }
                     mh += h;
                 }
-                (mw, mh)
+                res = (mw, mh);
             }
+            self.eff[idx] = kids;
+            res
         } else {
             let (auto_w, auto_h) = self.intrinsic(idx, aw, ah);
             let total_w = if aw != 0.0 { aw } else { auto_w };
@@ -248,50 +262,39 @@ impl<'a> Ctx<'a> {
         let inner_w = (w - pad[0] - pad[2]).max(0.0);
         let inner_h = (h - pad[1] - pad[3]).max(0.0);
 
-        let kids = self.eff[idx].clone();
+        // 借出孩子索引，避免 clone；递归期间该槽为空，结束前原样放回。
+        let kids = std::mem::take(&mut self.eff[idx]);
         if kids.is_empty() {
+            self.eff[idx] = kids;
             return;
         }
-        let flow_kids: Vec<usize> = kids
-            .iter()
-            .copied()
-            .filter(|&k| !self.nodes[k].absolute)
-            .collect();
-        let abs_kids: Vec<usize> = kids
-            .iter()
-            .copied()
-            .filter(|&k| self.nodes[k].absolute)
-            .collect();
-
         let main_total = if dir_row { inner_w } else { inner_h };
         let container_align = self_align.unwrap_or(ALIGN_START);
 
-        let mut margins: Vec<[f64; 4]> = Vec::with_capacity(flow_kids.len());
-        let mut sizes: Vec<(f64, f64)> = Vec::with_capacity(flow_kids.len());
-        for &k in &flow_kids {
+        // 一次遍历：跳过绝对定位、测量流式子节点、累计 grow，替代原先多个
+        // filter().collect() 产生的临时 Vec。
+        let mut items: Vec<([f64; 4], (f64, f64))> = Vec::with_capacity(kids.len());
+        let mut grow_total = 0.0;
+        for &k in &kids {
+            if self.nodes[k].absolute {
+                continue;
+            }
             let m = self.nodes[k].margin;
             let (mw, mh) = self.measure(k, inner_w, inner_h);
-            margins.push(m);
-            sizes.push((mw + m[0] + m[2], mh + m[1] + m[3]));
+            items.push((m, (mw + m[0] + m[2], mh + m[1] + m[3])));
+            grow_total += self.nodes[k].grow;
         }
-        let used: f64 = sizes
+        let used: f64 = items
             .iter()
-            .map(|s| if dir_row { s.0 } else { s.1 })
+            .map(|(_, s)| if dir_row { s.0 } else { s.1 })
             .sum::<f64>()
-            + if sizes.is_empty() {
+            + if items.is_empty() {
                 0.0
             } else {
-                gap * (sizes.len() as f64 - 1.0)
+                gap * (items.len() as f64 - 1.0)
             };
         let free = main_total - used;
-
-        let grows: Vec<f64> = flow_kids.iter().map(|&k| self.nodes[k].grow).collect();
-        let grow_total: f64 = grows.iter().sum();
-        let extra: Vec<f64> = if free > 0.0 && grow_total > 0.0 {
-            grows.iter().map(|g| free * g / grow_total).collect()
-        } else {
-            vec![0.0; flow_kids.len()]
-        };
+        let can_grow = free > 0.0 && grow_total > 0.0;
         let offset = if grow_total <= 0.0 && free > 0.0 {
             align_offset(justify, free)
         } else {
@@ -299,15 +302,23 @@ impl<'a> Ctx<'a> {
         };
 
         let mut cursor = (if dir_row { inner_x } else { inner_y }) + offset;
-        for (i, &kid) in flow_kids.iter().enumerate() {
-            let m = margins[i];
-            let (sw, sh) = sizes[i];
+        let mut fi = 0usize;
+        for &kid in &kids {
+            if self.nodes[kid].absolute {
+                continue;
+            }
+            let (m, (sw, sh)) = items[fi];
+            let extra = if can_grow {
+                free * self.nodes[kid].grow / grow_total
+            } else {
+                0.0
+            };
             let mut kw = sw - m[0] - m[2];
             let mut kh = sh - m[1] - m[3];
             if dir_row {
-                kw += extra[i];
+                kw += extra;
             } else {
-                kh += extra[i];
+                kh += extra;
             }
             let kid_align = self.nodes[kid].align.unwrap_or(container_align);
             let kid_stretch = self.nodes[kid].stretch || kid_align == ALIGN_STRETCH;
@@ -323,17 +334,21 @@ impl<'a> Ctx<'a> {
                 let free_cross = inner_h - sh;
                 let ky = inner_y + align_offset(kid_align, free_cross) + m[1];
                 self.place(kid, kx, ky, kw, kh);
-                cursor += sw + extra[i] + gap;
+                cursor += sw + extra + gap;
             } else {
                 let free_cross = inner_w - sw;
                 let kx = inner_x + align_offset(kid_align, free_cross) + m[0];
                 let ky = cursor + m[1];
                 self.place(kid, kx, ky, kw, kh);
-                cursor += sh + extra[i] + gap;
+                cursor += sh + extra + gap;
             }
+            fi += 1;
         }
 
-        for &kid in &abs_kids {
+        for &kid in &kids {
+            if !self.nodes[kid].absolute {
+                continue;
+            }
             let m = self.nodes[kid].margin;
             let (wn, hn, xn, yn) = {
                 let n = &self.nodes[kid];
@@ -361,20 +376,25 @@ impl<'a> Ctx<'a> {
             );
         }
 
+        self.eff[idx] = kids;
+
         if clip && scroll_y != 0.0 {
-            let children = self.nodes[idx].children.clone();
-            for c in children {
+            // 借出 children 避免 clone，递归平移后再放回。
+            let children = std::mem::take(&mut self.nodes[idx].children);
+            for &c in &children {
                 self.shift(c, -scroll_y);
             }
+            self.nodes[idx].children = children;
         }
     }
 
     fn shift(&mut self, idx: usize, dy: f64) {
         self.nodes[idx].box_[1] += dy;
-        let children = self.nodes[idx].children.clone();
-        for c in children {
+        let children = std::mem::take(&mut self.nodes[idx].children);
+        for &c in &children {
             self.shift(c, dy);
         }
+        self.nodes[idx].children = children;
     }
 }
 

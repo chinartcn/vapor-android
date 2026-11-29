@@ -507,15 +507,61 @@ pub fn present() {
 //   1. 逻辑线程写下一帧（写 s.framebuffer 快照）与上一帧上屏互不阻塞；
 //   2. 逻辑线程不会因为 eglSwapBuffers 被 VSync/缓冲队列阻塞而推迟事件轮询，
 //      点击→画面刷新的延迟不再被上屏拖累。
+// ---------------------------------------------------------------------------
+// 帧快照缓冲池
+// ---------------------------------------------------------------------------
+// 逻辑线程每帧要把帧缓冲复制一份交给渲染线程（GL 在另一线程异步消费）。
+// 固定复用少量 Vec，避免 60fps 下每秒约 220MB 的分配/释放抖动。
+#[cfg(target_os = "android")]
+mod fb_pool {
+    use std::sync::{Mutex, OnceLock};
+
+    /// 池中最多保留的空闲块数量（双缓冲 + 一帧在途）。
+    const MAX_IDLE: usize = 3;
+
+    fn pool() -> &'static Mutex<Vec<Vec<u8>>> {
+        static POOL: OnceLock<Mutex<Vec<Vec<u8>>>> = OnceLock::new();
+        POOL.get_or_init(|| Mutex::new(Vec::new()))
+    }
+
+    /// 取一块长度为 `len` 的缓冲（内容不保证清零，调用方需完整覆盖）。
+    pub fn take(len: usize) -> Vec<u8> {
+        if let Ok(mut p) = pool().lock() {
+            while let Some(mut v) = p.pop() {
+                if v.len() == len {
+                    return v;
+                }
+                if v.capacity() >= len {
+                    v.resize(len, 0);
+                    return v;
+                }
+            }
+        }
+        vec![0u8; len]
+    }
+
+    /// 归还一块缓冲；池满则直接丢弃（交给分配器）。
+    pub fn give(v: Vec<u8>) {
+        if let Ok(mut p) = pool().lock() {
+            if p.len() < MAX_IDLE {
+                p.push(v);
+            }
+        }
+    }
+}
+
 #[cfg(target_os = "android")]
 mod presenter {
     use super::GL_STATE;
     use std::sync::{Condvar, Mutex, OnceLock};
+    use vapor_abi::VaporRect;
 
     pub struct Frame {
         pub pixels: Vec<u8>,
         pub w: i32,
         pub h: i32,
+        /// 本帧脏矩形（逻辑像素、左上原点）。空表示全帧。
+        pub regions: Vec<VaporRect>,
     }
     struct PubState {
         pending: Option<Frame>,
@@ -558,14 +604,17 @@ mod presenter {
                     }
                 };
                 // 上屏在渲染线程：只锁 GL_STATE（仅本线程与 init/destroy 触碰，几乎无竞争）。
+                let Frame { pixels, w, h, regions } = frame;
                 if let Ok(mut g) = GL_STATE.lock() {
                     if let Some(gl) = g.as_mut() {
-                        gl.draw(&frame.pixels, frame.w, frame.h, None);
+                        gl.draw(&pixels, w, h, Some(regions.as_slice()));
                         // 看门狗心跳：每成功上屏一帧打点。Java 守护线程据此判定
                         // Rust/渲染线程是否卡死或崩溃（超时弹全屏日志）。
                         vapor_state::watchdog::beat();
                     }
                 }
+                // 帧快照用完归还缓冲池，供下一帧复用（消除每帧大块分配）。
+                super::fb_pool::give(pixels);
             })
             .ok();
         *slot = handle;
@@ -586,31 +635,38 @@ mod presenter {
     }
 
     /// 发布一帧快照（覆盖未处理的旧帧，保持「最新帧优先」，避免积压）。
-    pub fn publish(pixels: Vec<u8>, w: i32, h: i32) {
+    pub fn publish(pixels: Vec<u8>, w: i32, h: i32, regions: Vec<VaporRect>) {
         let (m, cv) = cell();
         let mut st = m.lock().unwrap();
         if st.stop {
             return;
         }
-        st.pending = Some(Frame { pixels, w, h });
+        st.pending = Some(Frame { pixels, w, h, regions });
         cv.notify_one();
     }
 }
 
 /// 提交一帧：逻辑线程只做「锁内整帧快照 + 发布」，不参与 GL/swap。
 /// 快照开销约 1MB memcpy（<1ms），远小于持锁做 swap 的代价。
-pub fn present_regions(_regions: Option<&[VaporRect]>) {
+pub fn present_regions(regions: Option<&[VaporRect]>) {
     #[cfg(target_os = "android")]
     {
-        let snap = match vapor_state::state().lock() {
-            Ok(s) => (s.framebuffer.clone(), s.width, s.height),
+        // 脏矩形随帧一起交给渲染线程；空/None 时 draw() 内部按全帧处理。
+        let regions: Vec<VaporRect> = regions.map(|rs| rs.to_vec()).unwrap_or_default();
+        let (buf, w, h) = match vapor_state::state().lock() {
+            Ok(s) => {
+                // 从缓冲池取块并整帧拷贝（逻辑线程写帧与渲染线程消费需隔离）。
+                let mut buf = fb_pool::take(s.framebuffer.len());
+                buf.copy_from_slice(&s.framebuffer);
+                (buf, s.width, s.height)
+            }
             Err(_) => return,
         };
-        presenter::publish(snap.0, snap.1, snap.2);
+        presenter::publish(buf, w, h, regions);
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = _regions;
+        let _ = regions;
     }
 }
 

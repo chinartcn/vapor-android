@@ -76,37 +76,39 @@ pub fn wrap_text(text: &str, size: f64, max_width: f64, letter_spacing: f64) -> 
         }
         let mut line = String::new();
         let mut width = 0.0f64;
-        // 逐「块」处理：CJK 单字成块，拉丁词整体成块
-        let chars: Vec<char> = paragraph.chars().collect();
+        // 用字节游标在 &str 上切 token，避免 `Vec<char>` 与逐 token `String`。
         let mut i = 0usize;
-        while i < chars.len() {
-            let c = chars[i];
-            let cjk = is_wide(c);
-            let mut token = String::new();
-            if cjk || c == ' ' {
-                token.push(c);
-                i += 1;
+        while i < paragraph.len() {
+            let c = paragraph[i..].chars().next().unwrap();
+            let token_end;
+            if is_wide(c) || c == ' ' {
+                token_end = i + c.len_utf8();
             } else {
-                while i < chars.len() {
-                    let ch = chars[i];
+                // 拉丁词：扫描到空格/CJK 或段落末尾。
+                let mut j = i;
+                for (off, ch) in paragraph[i..].char_indices() {
                     if ch == ' ' || is_wide(ch) {
+                        j = i + off;
                         break;
                     }
-                    token.push(ch);
-                    i += 1;
+                    j = i + off + ch.len_utf8();
                 }
+                token_end = j;
             }
-            let tw = text_width(&token, size, letter_spacing);
+            let token = &paragraph[i..token_end];
+            let tw = text_width(token, size, letter_spacing);
             if width > 0.0 && width + tw > max_width {
                 lines.push(line.trim_end().to_string());
                 line.clear();
                 width = 0.0;
                 if token == " " {
+                    i = token_end;
                     continue;
                 }
             }
-            line.push_str(&token);
+            line.push_str(token);
             width += tw;
+            i = token_end;
         }
         lines.push(line.trim_end().to_string());
     }

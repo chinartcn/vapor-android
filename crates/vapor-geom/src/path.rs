@@ -3,6 +3,10 @@
 //! 支持全部路径指令：M/m L/l H/h V/v C/c S/s Q/q T/t A/a Z/z。
 //! 输出折线（polylines），供 Vapor._core 的 Canvas 直接填充/描边。
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+#[derive(Clone)]
 pub struct Polyline {
     pub points: Vec<(f64, f64)>,
     pub closed: bool,
@@ -269,6 +273,29 @@ fn flush(out: &mut Vec<Polyline>, poly: &mut Vec<(f64, f64)>, closed: bool) {
 }
 
 pub fn parse(d: &str, tol: f64) -> Vec<Polyline> {
+    // 静态图标 path 每帧重复解析代价高：按 (d, tol) 缓存 flatten 结果。
+    let key = (d.to_string(), tol.to_bits());
+    if let Ok(g) = cache().lock() {
+        if let Some(v) = g.get(&key) {
+            return v.as_ref().clone();
+        }
+    }
+    let result = Arc::new(parse_uncached(d, tol));
+    if let Ok(mut g) = cache().lock() {
+        if g.len() >= 256 {
+            g.clear();
+        }
+        g.insert(key, result.clone());
+    }
+    result.as_ref().clone()
+}
+
+fn cache() -> &'static Mutex<HashMap<(String, u64), Arc<Vec<Polyline>>>> {
+    static C: OnceLock<Mutex<HashMap<(String, u64), Arc<Vec<Polyline>>>>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn parse_uncached(d: &str, tol: f64) -> Vec<Polyline> {
     let mut p = Parser::new(d);
     let mut out: Vec<Polyline> = Vec::new();
     let mut poly: Vec<(f64, f64)> = Vec::new();

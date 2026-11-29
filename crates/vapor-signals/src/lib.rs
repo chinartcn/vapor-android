@@ -86,6 +86,8 @@ pub struct Arena {
     pub batch_depth: u32,
     pub flushing: bool,
     pub pending: VecDeque<Id>,
+    /// 传播用栈（复用，避免每次写入都分配 Vec）。
+    pub prop_stack: Vec<Id>,
     pub scopes: Vec<Vec<Id>>,
     pub scope_stack: Vec<Id>,
     pub effect_count: usize,
@@ -104,6 +106,7 @@ impl Default for Arena {
             batch_depth: 0,
             flushing: false,
             pending: VecDeque::new(),
+            prop_stack: Vec::with_capacity(16),
             scopes: Vec::new(),
             scope_stack: Vec::new(),
             effect_count: 0,
@@ -283,9 +286,10 @@ impl Arena {
 
     /// 向下传播：把 computed 标脏，把 effect 入队。
     pub fn propagate(&mut self, dep: Id) {
-        let mut stack: Vec<Id> = vec![dep];
+        self.prop_stack.clear();
+        self.prop_stack.push(dep);
         let mut guard: u32 = 0;
-        while let Some(n) = stack.pop() {
+        while let Some(n) = self.prop_stack.pop() {
             guard += 1;
             if guard > MAX_FLUSH_ITERS {
                 break;
@@ -306,7 +310,7 @@ impl Arena {
                     // 只有 clean -> dirty 那一次才继续向下传播
                     if !self.nodes[sub as usize].dirty {
                         self.nodes[sub as usize].dirty = true;
-                        stack.push(sub);
+                        self.prop_stack.push(sub);
                     }
                 }
                 lid = next;
