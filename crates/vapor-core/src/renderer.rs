@@ -561,6 +561,9 @@ mod presenter {
                 if let Ok(mut g) = GL_STATE.lock() {
                     if let Some(gl) = g.as_mut() {
                         gl.draw(&frame.pixels, frame.w, frame.h, None);
+                        // 看门狗心跳：每成功上屏一帧打点。Java 守护线程据此判定
+                        // Rust/渲染线程是否卡死或崩溃（超时弹全屏日志）。
+                        crate::watchdog::beat();
                     }
                 }
             })

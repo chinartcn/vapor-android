@@ -112,6 +112,9 @@ pub extern "C" fn vapor_init(config: *const VaporConfig) -> i32 {
     }
     log::log_msg(LOG_INFO, &format!("vapor 初始化完成 {}.{}.{} / CPython {}",
         VAPOR_ENGINE_MAJOR, VAPOR_ENGINE_MINOR, VAPOR_ENGINE_PATCH, VAPOR_CPYTHON_VERSION));
+    // 看门狗起跳：初始化成功后开始计心跳；Java 守护线程据此判 native 是否存活。
+    watchdog::mark_ready(true);
+    watchdog::beat();
     VAPOR_OK
 }
 
@@ -120,6 +123,7 @@ pub extern "C" fn vapor_shutdown() -> i32 {
     python::shutdown();
     extension::shutdown_all();
     jni::shutdown_clear();
+    watchdog::clear();
     #[cfg(target_os = "android")]
     ACTIVITY_HANDLE.store(0, std::sync::atomic::Ordering::Relaxed);
     let mut s = state::state().lock().unwrap();
@@ -608,6 +612,176 @@ pub extern "C" fn Java_com_vapor_RendererActivity_nativeRender(_env: *mut c_void
 #[cfg(not(target_os = "android"))]
 #[allow(non_snake_case)]
 pub extern "C" fn Java_com_vapor_RendererActivity_nativeShutdown(_env: *mut c_void, _thiz: *mut c_void) {}
+
+// ---------------------------------------------------------------------------
+// 看门狗 / 崩溃上报
+//
+// 目的：Rust/Python 崩掉之后，Java 层仍能用「不阻塞的守护线程」读到崩溃事实，
+// 弹出一个纯 Java 的全屏日志页（含 logcat + 崩溃栈），用户可直接复制。
+//
+// 设计要点：
+//   - 心跳计数器由渲染线程每完成一帧自增；Java 侧低频轮询，超时即判崩溃。
+//   - 崩溃信息（Python 加载失败 / 主动上报）写入一个固定缓冲，Java 读走。
+//   - 全部是原子/锁操作，不做 JNI 回调——避免 native 线程 attach JNIEnv 的复杂度，
+//     也保证 Rust 崩了之后 Java 侧 still alive、still readable。
+// ---------------------------------------------------------------------------
+mod watchdog {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Mutex;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    pub fn now_ms() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    }
+
+    // 最近一次成功上屏的时间戳（ms）。渲染线程每帧更新。
+    static LAST_FRAME_MS: AtomicU64 = AtomicU64::new(0);
+    // 引擎是否已完成初始化（未初始化不算「崩溃」，守护线程应跳过）。
+    static ENGINE_READY: AtomicU64 = AtomicU64::new(0);
+    // 崩溃信息：Some(级别, 文本)。Java 侧读到后弹日志。
+    static CRASH: Mutex<Option<(i32, String)>> = Mutex::new(None);
+
+    pub fn beat() {
+        LAST_FRAME_MS.store(now_ms(), Ordering::Release);
+    }
+
+    pub fn mark_ready(v: bool) {
+        ENGINE_READY.store(if v { 1 } else { 0 }, Ordering::Release);
+    }
+
+    pub fn is_ready() -> bool {
+        ENGINE_READY.load(Ordering::Acquire) != 0
+    }
+
+    pub fn last_frame_ms() -> u64 {
+        LAST_FRAME_MS.load(Ordering::Acquire)
+    }
+
+    pub fn report(level: i32, msg: &str) {
+        let mut g = match CRASH.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        if g.is_none() {
+            *g = Some((level, msg.to_string()));
+        }
+    }
+
+    pub fn take_crash() -> Option<(i32, String)> {
+        CRASH.lock().ok().and_then(|mut g| g.take())
+    }
+
+    pub fn clear() {
+        *CRASH.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        LAST_FRAME_MS.store(now_ms(), Ordering::Release);
+        ENGINE_READY.store(0, Ordering::Release);
+    }
+}
+
+/// 心跳：返回「最近一帧上屏距现在多少毫秒」。Java 守护线程用它判超时。
+/// 返回 0 表示引擎尚未初始化（守护线程应跳过）。
+#[no_mangle]
+pub extern "C" fn vapor_heartbeat_age_ms() -> i64 {
+    if !watchdog::is_ready() {
+        return 0;
+    }
+    let last = watchdog::last_frame_ms();
+    if last == 0 {
+        return 0;
+    }
+    let now = watchdog::now_ms();
+    now.saturating_sub(last) as i64
+}
+
+/// 取出一条崩溃信息。返回 0=无；>0=写入 level，msg 写入 out（UTF-8，长度含结尾 0）。
+/// Java 侧反复调用直到返回 0。
+#[no_mangle]
+pub extern "C" fn vapor_take_crash(level_out: *mut i32, out: *mut c_char, cap: i32) -> i32 {
+    let item = match watchdog::take_crash() {
+        Some(v) => v,
+        None => return 0,
+    };
+    if !level_out.is_null() {
+        unsafe { *level_out = item.0 };
+    }
+    if out.is_null() || cap <= 0 {
+        return item.1.len() as i32 + 1; // 告诉调用方需要多大缓冲
+    }
+    let bytes = item.1.as_bytes();
+    let n = bytes.len().min((cap - 1) as usize);
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out as *mut u8, n);
+        *out.add(n) = 0;
+    }
+    (n + 1) as i32
+}
+
+/// 主动上报崩溃/错误（Rust 或 Python 通过 ctypes 调用）。
+#[no_mangle]
+pub extern "C" fn vapor_report_crash(level: i32, msg: *const c_char) {
+    if let Some(text) = cstr(msg) {
+        watchdog::report(level, text);
+        log::log_msg(level, text);
+    }
+}
+
+/// 标记引擎就绪/心跳起点。vapor_init 成功后由 nativeInit 调用。
+#[no_mangle]
+pub extern "C" fn vapor_watchdog_ready(v: i32) {
+    watchdog::mark_ready(v != 0);
+    if v != 0 {
+        watchdog::beat(); // 起跳点：从这一刻开始计算心跳年龄
+    }
+}
+
+// ---- 标准 JNI 入口：供 Java 的 VaporCrash 守护线程轮询（不依赖 JNI 回调） ----
+
+#[cfg(target_os = "android")]
+#[allow(non_snake_case)]
+unsafe fn make_jstring(env: *mut c_void, text: &str) -> *mut c_void {
+    // 用 UTF-16 接口（NewString），避免 NewStringUTF 的 Modified UTF-8
+    // 对 emoji 等非 BMP 字符编码错误——崩溃文本里可能出现 emoji。
+    let table = &*(*(env as *const *const jni_table::JNINativeTable));
+    type NewStringFn = unsafe extern "C" fn(*mut c_void, *const u16, i32) -> *mut c_void;
+    let f: NewStringFn = std::mem::transmute_copy(&table.NewString);
+    let units: Vec<u16> = text.encode_utf16().collect();
+    f(env, units.as_ptr(), units.len() as i32)
+}
+
+/// Java: VaporCrash.nativeHeartbeatAgeMs() -> long
+#[cfg(target_os = "android")]
+#[no_mangle]
+#[allow(non_snake_case)]
+pub extern "C" fn Java_com_vapor_VaporCrash_nativeHeartbeatAgeMs(
+    _env: *mut c_void, _thiz: *mut c_void) -> i64 {
+    vapor_heartbeat_age_ms() as i64
+}
+
+/// Java: VaporCrash.nativeTakeCrash() -> String  （"" 表示无崩溃）
+#[cfg(target_os = "android")]
+#[no_mangle]
+#[allow(non_snake_case)]
+pub extern "C" fn Java_com_vapor_VaporCrash_nativeTakeCrash(
+    env: *mut c_void, _thiz: *mut c_void) -> *mut c_void {
+    let item = match watchdog::take_crash() {
+        Some(v) => v,
+        None => return unsafe { make_jstring(env, "") },
+    };
+    let text = format!("[L{}] {}", item.0, item.1);
+    unsafe { make_jstring(env, &text) }
+}
+
+#[cfg(not(target_os = "android"))]
+#[allow(non_snake_case)]
+pub extern "C" fn Java_com_vapor_VaporCrash_nativeHeartbeatAgeMs(
+    _env: *mut c_void, _thiz: *mut c_void) -> i64 { 0 }
+#[cfg(not(target_os = "android"))]
+#[allow(non_snake_case)]
+pub extern "C" fn Java_com_vapor_VaporCrash_nativeTakeCrash(
+    _env: *mut c_void, _thiz: *mut c_void) -> *mut c_void { std::ptr::null_mut() }
 
 #[allow(dead_code)]
 fn _use_c_uint(_: c_uint) {}

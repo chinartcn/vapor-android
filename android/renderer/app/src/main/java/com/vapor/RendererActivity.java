@@ -49,6 +49,10 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        // 安装纯 Java 崩溃看护：守护线程不阻塞地检查 native 心跳，
+        // Rust/Python 崩了也能弹全屏日志供复制。必须在解压 assets 之前装，
+        // 这样解压/加载阶段的失败也能被看护捕获。
+        VaporCrash.install(this);
         // 把内置 Python 运行时与逻辑包解压到私有目录，供 Rust 内嵌 CPython 加载。
         // 标准库有上千个文件，绝不能每次启动都全量重解压；用 APK 的修改时间做版本戳，
         // 仅在首次安装 / 升级后解压一次（否则低端机启动会被 IO 拖到 ANR）。

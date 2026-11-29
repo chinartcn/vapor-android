@@ -133,5 +133,15 @@
             <!-- NativeActivity 需要的 meta：主 so 名 -->
             <meta-data android:name="android.app.lib_name" android:value="vapor" />
         </activity>
+
+        <!-- 全屏崩溃日志页：纯 Java，Rust/Python 崩了也能显示并复制日志。
+             单独进程可选；这里同进程即可，因为看护就在同进程daemon线程里。
+             launchMode=singleTask 保证崩溃时总能拉起，不依赖已崩的 Activity 栈。 -->
+        <activity
+            android:name="com.vapor.LogActivity"
+            android:label="Vapor 崩溃日志"
+            android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
+            android:launchMode="singleTask"
+            android:exported="false" />
     </application>
 </manifest>

@@ -203,10 +203,38 @@ _LIB = None
 USING_FALLBACK = False
 
 
+def _is_android() -> bool:
+    """是否在 APK 内运行（而非桌面/CI）。
+
+    APK 里 libvapor.so 由 Java System.loadLibrary 预加载，Python 侧只是 dlopen
+    同一份；一旦这里失败就是真的运行时故障，不能静默回退（否则黑屏且无日志）。
+    桌面/CI 无原生库是常态，仍允许内存回退以便纯 Python 测试。
+    """
+    if os.environ.get("VAPOR_ANDROID") == "1":
+        return True
+    return os.path.isfile("/system/build.prop") or os.path.isdir("/data/app")
+
+
+def _report_native_failure(detail: str) -> None:
+    """通过 C ABI 把原生库加载失败写进看门狗，让 Java 守护线程弹全屏日志。"""
+    try:
+        lib = ctypes.CDLL(None)  # 进程主程序（libvapor.so 已由 Java 加载进来）
+        fn = getattr(lib, "vapor_report_crash", None)
+        if fn is not None:
+            fn.argtypes = [ctypes.c_int32, ctypes.c_char_p]
+            fn.restype = None
+            fn(2, detail.encode("utf-8", "replace"))  # 2 = LOG_ERROR
+    except Exception:
+        pass
+    print("[rust.Vapor] 致命：原生 libvapor.so 不可用，APK 中禁止内存回退: " + detail,
+          file=sys.stderr)
+
+
 def _load():
     global _LIB, USING_FALLBACK
     if _LIB is not None:
         return _LIB
+    errors = []
     for p in _candidate_paths():
         # 裸 soname（如 "libvapor.so"）不是文件路径，交给 dlopen 按名称/搜索路径解析；
         # 只有真实路径才用 os.path.exists 预过滤。此前把裸 soname 也过滤掉，导致
@@ -220,7 +248,14 @@ def _load():
             _LIB = lib
             return lib
         except OSError as exc:  # pragma: no cover
+            errors.append(f"{p}: {exc}")
             print(f"[rust.Vapor] 加载 {p} 失败: {exc}", file=sys.stderr)
+    if _is_android():
+        # APK 中禁止回退：原生库不可用 = 致命错误。上报后抛异常，
+        # 由 Java 守护线程弹出全屏日志供复制，而不是黑屏。
+        detail = "; ".join(errors) or "未找到原生 libvapor.so"
+        _report_native_failure(detail)
+        raise RuntimeError("Vapor 原生引擎不可用（APK 已禁用 Python 内存回退）: " + detail)
     USING_FALLBACK = True
     print("[rust.Vapor] 警告：未找到原生 libvapor.so，使用纯 Python 内存回退（不会上屏）",
           file=sys.stderr)

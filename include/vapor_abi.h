@@ -238,6 +238,18 @@ int32_t     vapor_jni_detach(void);
 int32_t     vapor_jni_call(const char* req_json, char* out_json, int32_t cap);
 int32_t     vapor_jni_release(int64_t handle);
 
+/* ---- 崩溃看护（供 Java 守护线程 / Python 主动上报）----
+ * vapor_heartbeat_age_ms: 返回距最近一帧上屏的毫秒数；0 表示引擎未就绪。
+ * vapor_take_crash: 取走一条崩溃信息，写入 level_out 与 out(UTF-8，含结尾0)；
+ *                   返回 0 表示无；out 为 NULL 或 cap 不足时返回所需缓冲大小。
+ * vapor_report_crash: 主动上报一条错误(level 用 LOG_* 常量)，会同时写日志。
+ * vapor_watchdog_ready: 标记引擎就绪/心跳起点(v!=0 起跳)。
+ */
+int64_t     vapor_heartbeat_age_ms(void);
+int32_t     vapor_take_crash(int32_t* level_out, char* out, int32_t cap);
+void        vapor_report_crash(int32_t level, const char* msg);
+void        vapor_watchdog_ready(int32_t v);
+
 /* 取全功能函数表指针，供 C 扩展使用 */
 const VaporApi* vapor_api(void);
 

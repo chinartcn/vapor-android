@@ -265,10 +265,10 @@ pub fn py_init(app_dir: *const c_char) -> i32 {
             };
             config_clear(cfg_ptr);
             if failed {
-                crate::log::log_msg(
-                    crate::log::LOG_ERROR,
-                    &format!("CPython 初始化失败（已拦截，不退出进程）: {detail}"),
-                );
+                let msg = format!("CPython 初始化失败（已拦截，不退出进程）: {detail}");
+                crate::log::log_msg(crate::log::LOG_ERROR, &msg);
+                // 主动上报：Java 守护线程读到后弹全屏日志（Python 崩了也能复制）。
+                crate::watchdog::report(crate::log::LOG_ERROR, &msg);
                 return VAPOR_ERR_STATE;
             }
         }
