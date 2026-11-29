@@ -36,6 +36,11 @@ DOWNLOADS="$ROOT/build/downloads"
 # 仓库自包含：离线构建输入放在 vendor/ 下；VAPOR_OFFLINE=1 时禁止联网。
 VENDOR="$ROOT/vendor"
 OFFLINE="${VAPOR_OFFLINE:-0}"
+# 启动性能 C：把 Vapor 启动链（Vapor 包 + core/template/ui.app）冻结进
+# arm32 libpython，运行期直接由 FrozenImporter 提供字节码，省掉每次启动的源码编译。
+# 只对 arm32（源码构建）生效；arm64 用官方 embeddable 无源码树，保持不变。
+# 设 VAPOR_FREEZE_VAPOR=0 可关闭。
+FREEZE_VAPOR="${VAPOR_FREEZE_VAPOR:-1}"
 NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
 
 mkdir -p "$OUT" "$SRC" "$DOWNLOADS"
@@ -237,12 +242,65 @@ build_arm64() {
   echo "[ok] arm64 -> $d"
 }
 
+# 将 Vapor 启动链冻结进 libpython（仅 arm32 源码构建）。
+# 机制：CPython 的 FrozenImporter 对「包」条目（如 '<Vapor>'）会把 spec 的
+#   submodule_search_locations 设成 $sys._stdlib_dir/Vapor（见 _resolve_filename，
+#   等价于 CPython 自带的 __phello__ 测试包）。所以加上这些冻结项、并让运行期
+#   在 import Vapor 之前把 sys._stdlib_dir 指向 site-packages，即可做到：
+#     * 被冻结的模块 __spec__.origin == 'frozen'（启动省编译）；
+#     * 未冻结的子模块 / 原生 .so / 依赖 __file__ 的模块（如 theme/tokens.py）
+#       仍经 __path__ 从磁盘正常加载。
+freeze_vapor_modules() {
+  local s="$1" bp="$2"
+  [ "$FREEZE_VAPOR" = "1" ] || { echo "[skip] VAPOR_FREEZE_VAPOR=0，不冻结 Vapor"; return 0; }
+  if [ ! -d "$ROOT/python/Vapor" ]; then
+    echo "[warn] 缺少 python/Vapor 源码，跳过冻结" >&2
+    return 0
+  fi
+  local fm="$s/Tools/build/freeze_modules.py"
+  [ -f "$fm" ] || { echo "[warn] 缺少 freeze_modules.py，跳过冻结" >&2; return 0; }
+  # 冻结编译需要源码位于 CPython 源码树的 Lib/Vapor 下（frozenid 按 Lib/ 解析）。
+  rm -rf "$s/Lib/Vapor"
+  cp -r "$ROOT/python/Vapor" "$s/Lib/Vapor"
+  # 幂等：只在尚未注入时打补丁。'vapor-startup' 是本脚本的标记段。
+  if ! grep -q "'vapor-startup'" "$fm"; then
+    python3 - "$fm" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+anchor = "FROZEN = [\n"
+block = (
+    "FROZEN = [\n"
+    "    ('vapor-startup', [\n"
+    "        '<Vapor>',\n"
+    "        'Vapor.core',\n"
+    "        'Vapor.template',\n"
+    "        'Vapor.ui.app',\n"
+    "        ]),\n"
+)
+assert anchor in s, "freeze_modules.py 结构变化，找不到 FROZEN = ["
+s = s.replace(anchor, block, 1)
+open(p, "w", encoding="utf-8").write(s)
+print("[patch] freeze_modules.py: 已注入 vapor-startup 冻结段")
+PYEOF
+  fi
+  # 用同版本宿主解释器重新生成 Python/frozen.c 与 Python/frozen_modules/*.h；
+  # 随后的 make 会因 frozen.c 更新而重编 libpython。
+  ( cd "$s" && "$bp" Tools/build/freeze_modules.py )
+  # 校验冻结代码已生成（否则说明 spec 未命中）。
+  grep -q "_Py_M__Vapor" "$s/Python/frozen.c" \
+    || { echo "[FATAL] frozen.c 未包含 Vapor 冻结项" >&2; exit 1; }
+  echo "[ok] Vapor 启动链已注入 frozen.c（arm32 冻结）"
+}
+
 build_arm32() {
   local d="$OUT/arm32"; mkdir -p "$d"
   # 已完整源码构建过（有 lib-dynload）则直接跳过，避免 build_all 重复耗时。
+  # 但若开启了 Vapor 冻结且当前产物还没冻过（缺 .frozen-vapor 标记），则必须重建。
   if [ -d "$d/lib/python$PYTHON_MAJOR_MINOR/lib-dynload" ] \
      && [ -n "$(ls -A "$d/lib/python$PYTHON_MAJOR_MINOR/lib-dynload" 2>/dev/null)" ] \
-     && ! force_build; then
+     && ! force_build \
+     && { [ "$FREEZE_VAPOR" != "1" ] || [ -f "$d/.frozen-vapor" ]; }; then
     echo "===== arm32: 已存在完整构建，跳过 ====="
     echo "$PYTHON_VERSION" > "$OUT/arm32.version"
     return
@@ -310,6 +368,10 @@ build_arm32() {
     make distclean >/dev/null 2>&1 || true
   fi
   rm -f config.cache config.status Makefile pyconfig.h .crosstarget_configured
+  # 启动性能 C：先在源码树注入 Vapor 冻结项并重生成 frozen.c / Makefile.pre.in，
+  # 必须在 configure 之前完成——Makefile 是由 configure 依据 Makefile.pre.in 生成的，
+  # 这样 FROZEN_FILES_OUT 才会包含 Vapor.* 头文件，make 才会产出冻结头。
+  freeze_vapor_modules "$s" "$BUILD_PYTHON"
   # 关键：显式告诉 configure Android sysroot 没有这些头文件/库，防止误用宿主的。
   ./configure \
     --host=arm-linux-androideabi \
@@ -365,6 +427,7 @@ open(p, "w", encoding="utf-8").write(s)
 left = [d for d in drop if f"Modules/{d}$(EXT_SUFFIX)" in s]
 print("[patch] Makefile: 已移除 _remote_debugging / _zstd / _lzma；SHAREDMODS 残余:", left)
 PYEOF
+  # 启动性能 C：Vapor 冻结已在 configure 前注入，这里无需再处理。
   # -k：个别可选扩展（ssl/sqlite 等）在 NDK 缺依赖时允许跳过，
   # 核心解释器与 math/_ctypes 等必需模块仍会构建；下面会校验 lib-dynload。
   make -k -j"$(nproc)" || echo "[warn] make 有部分模块失败（继续，稍后校验 lib-dynload）" >&2
@@ -373,11 +436,14 @@ PYEOF
   cp -f libpython$PYTHON_MAJOR_MINOR.a "$d/" 2>/dev/null || true
   # 标准库：纯 Python 部分 + 交叉编译产出的扩展模块（lib-dynload）
   # 关键：只拷 Lib/ 是没有 math/_ctypes/zlib 的，真机 `import math` 会失败。
+  # 冻结用的 Lib/Vapor 只是编译输入，不要混进随包发布的 stdlib。
+  rm -rf "$s/Lib/Vapor"
   mkdir -p "$d/lib/python$PYTHON_MAJOR_MINOR"
   cp -r Lib/. "$d/lib/python$PYTHON_MAJOR_MINOR/"
   install_built_extensions "$PWD" "$d"
   assert_version arm32 "$PYTHON_VERSION"
   cd - >/dev/null
+  [ "$FREEZE_VAPOR" = "1" ] && touch "$d/.frozen-vapor"
   echo "[ok] arm32 -> $d"
 }
 
