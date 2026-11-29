@@ -19,7 +19,8 @@ import java.util.concurrent.TimeUnit;
  *  1. 不阻塞的守护线程（daemon）低频轮询 native 心跳（vapor_heartbeat_age_ms），
  *     超过阈值即判 native 卡死/崩溃；
  *  2. 主动上报入口：native 通过 vapor_report_crash 写入崩溃信息，守护线程读走；
- *  3. 抓 logcat（-d -t）作为日志主体，附加 Java 未捕获异常栈；
+ *  3. 从 install 起持续跟随 logcat 全量（所有 tag / 所有级别），崩溃时快照 +
+ *     常驻环形缓冲一起导出，附加 Java 未捕获异常栈；
  *  4. 触发时启动 {@link LogActivity} 全屏日志页，用户可一键复制。
  *
  * 所有 native 调用都用 ctypes 等价的 JNI：System.loadLibrary 已由 RendererActivity
@@ -37,6 +38,13 @@ public final class VaporCrash {
     private static Context appContext = null;
     private static final StringBuilder EXTRA = new StringBuilder();
     private static ScheduledExecutorService guard = null;
+
+    // 从 install 起持续跟随的 logcat 环形缓冲：系统 logcat buffer 容量有限（常被
+    // 系统日志滚动冲掉），崩溃瞬间再 `logcat -d` 往往只剩零星几行。这里在后台长期
+    // 跟随 `logcat -v threadtime`（不带 -d），把每一行留存到进程内，崩溃时作为日志主体。
+    private static final StringBuilder LIVE_LOG = new StringBuilder();
+    private static final int LIVE_LOG_MAX = 2_000_000; // 约 2MB，超出丢弃最旧的一半
+    private static volatile Thread logcatFollower = null;
 
     static {
         System.loadLibrary("vapor");
@@ -70,7 +78,57 @@ public final class VaporCrash {
         });
         guard.scheduleWithFixedDelay(VaporCrash::check, POLL_PERIOD_MS, POLL_PERIOD_MS,
                 TimeUnit.MILLISECONDS);
-        Log.i(TAG, "看护已启动：心跳超时=" + HEARTBEAT_TIMEOUT_MS + "ms");
+
+        // 全量日志：尽早开始跟随，越早安装越不容易漏掉启动期日志（Python 初始化、
+        // 布局首帧等最容易出问题的阶段）。daemon 线程，绝不阻塞 App 退出。
+        startLogcatFollower();
+        Log.i(TAG, "看护已启动：心跳超时=" + HEARTBEAT_TIMEOUT_MS + "ms，全量日志跟随已开启");
+    }
+
+    /**
+     * 后台常驻 `logcat -v threadtime`（不带 -d，持续跟随），把每一行追加到 LIVE_LOG。
+     * 关键：不传任何过滤参数，抓所有 tag / 所有级别——Python stderr、libc、WebView、
+     * AndroidRuntime、系统日志全部保留。线程异常不能冒出去，自动重连。
+     */
+    private static void startLogcatFollower() {
+        logcatFollower = new Thread(() -> {
+            while (true) {
+                Process proc = null;
+                try {
+                    proc = Runtime.getRuntime().exec(
+                            new String[]{"logcat", "-v", "threadtime"});
+                    BufferedReader reader = new BufferedReader(
+                            new InputStreamReader(proc.getInputStream(),
+                                    java.nio.charset.StandardCharsets.UTF_8));
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        appendLive(line);
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "logcat 跟随中断，1s 后重连", t);
+                } finally {
+                    if (proc != null) proc.destroy();
+                }
+                try {
+                    Thread.sleep(1000);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        }, "vapor-logcat-follow");
+        logcatFollower.setDaemon(true);
+        logcatFollower.start();
+    }
+
+    /** 追加一行到常驻缓冲；超上限丢弃最旧的一半，避免无界增长。 */
+    private static void appendLive(String line) {
+        synchronized (LIVE_LOG) {
+            LIVE_LOG.append(line).append('\n');
+            if (LIVE_LOG.length() > LIVE_LOG_MAX) {
+                LIVE_LOG.delete(0, LIVE_LOG.length() / 2);
+            }
+        }
     }
 
     /** 供 native/Python 主动调用：把一条错误追加到日志并立即弹窗。 */
@@ -116,17 +174,32 @@ public final class VaporCrash {
         }
     }
 
-    /** 抓取 logcat 快照 + 附加信息（崩溃栈 / native 上报）。 */
+    /** 抓取全量日志：常驻跟随缓冲 + 崩溃瞬间快照 + 附加信息（崩溃栈 / native 上报）。 */
     public static String collectLogs() {
         StringBuilder sb = new StringBuilder();
-        sb.append("===== Vapor OS 崩溃日志 =====\n");
+        sb.append("===== Vapor OS 崩溃日志（全量）=====\n");
         sb.append("时间: ").append(new java.util.Date()).append("\n");
         sb.append("PID: ").append(android.os.Process.myPid()).append("\n");
         sb.append("ABI: ").append(android.os.Build.SUPPORTED_ABIS.length > 0
                 ? android.os.Build.SUPPORTED_ABIS[0] : "?").append("\n");
-        sb.append("设备: ").append(android.os.Build.MODEL).append("\n\n");
-        sb.append("----- logcat (vapor + AndroidRuntime) -----\n");
+        sb.append("设备: ").append(android.os.Build.MODEL).append("\n");
+        sb.append("logcat buffer: ").append(readLogcatBufferSize()).append("\n\n");
+
+        // 1) 常驻缓冲：从 install 起的全部日志（含可能被系统 buffer 滚动冲掉的早期日志）。
+        sb.append("----- 全量 logcat（自 install 起持续跟随，所有 tag/级别）-----\n");
+        synchronized (LIVE_LOG) {
+            if (LIVE_LOG.length() > 0) {
+                sb.append(LIVE_LOG);
+            } else {
+                sb.append("(常驻缓冲为空)\n");
+            }
+        }
+
+        // 2) 崩溃瞬间快照：全量 -d，不带任何过滤，补齐常驻线程可能漏掉的尾巴。
+        sb.append("\n----- logcat -d 快照（崩溃时刻，全量）-----\n");
         sb.append(readLogcat());
+
+        // 3) Java 栈 / native 上报。
         sb.append("\n----- 附加（Java 栈 / native 上报）-----\n");
         synchronized (EXTRA) {
             sb.append(EXTRA);
@@ -134,19 +207,22 @@ public final class VaporCrash {
         return sb.toString();
     }
 
-    /** -d 一次性导出，不跟随；限制行数避免日志过长。 */
+    /**
+     * 全量一次性导出：不带 tag 过滤、不带级别过滤、不带 -t 行数上限。
+     * 之前用 `*:S` 只留 vapor/AndroidRuntime，把 Python stderr、libc、系统日志
+     * 全静默掉了——这正是日志面板几乎空白的根因。现在抓所有内容。
+     */
     private static String readLogcat() {
         StringBuilder out = new StringBuilder();
         Process proc = null;
         try {
             proc = Runtime.getRuntime().exec(
-                    new String[]{"logcat", "-d", "-t", "600", "-v", "threadtime",
-                            "vapor:I", "vapor.crash:I", "AndroidRuntime:E", "*:S"});
+                    new String[]{"logcat", "-d", "-v", "threadtime"});
             BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(proc.getInputStream(), java.nio.charset.StandardCharsets.UTF_8));
+                    new InputStreamReader(proc.getInputStream(),
+                            java.nio.charset.StandardCharsets.UTF_8));
             String line;
-            int count = 0;
-            while ((line = reader.readLine()) != null && count++ < 800) {
+            while ((line = reader.readLine()) != null) {
                 out.append(line).append('\n');
             }
         } catch (Throwable t) {
@@ -155,6 +231,29 @@ public final class VaporCrash {
             if (proc != null) proc.destroy();
         }
         return out.toString();
+    }
+
+    /** 读取当前 logcat buffer 大小，便于判断是否有日志被滚动冲掉。 */
+    private static String readLogcatBufferSize() {
+        Process proc = null;
+        try {
+            proc = Runtime.getRuntime().exec(new String[]{"logcat", "-g"});
+            BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(proc.getInputStream(),
+                            java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder b = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (line.contains("main") || line.contains("crash") || b.length() == 0) {
+                    b.append(line).append(" | ");
+                }
+            }
+            return b.length() > 0 ? b.toString() : "未知";
+        } catch (Throwable t) {
+            return "读取失败: " + t;
+        } finally {
+            if (proc != null) proc.destroy();
+        }
     }
 
     private static String stackToString(Throwable t) {
