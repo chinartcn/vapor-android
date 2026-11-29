@@ -122,6 +122,20 @@ fn load_python() -> Result<*mut c_void, ()> {
             return Ok(h);
         }
     }
+    // 静态链接模式（D）：libpython 已随 libvapor.so 一起链入，无独立 libpython*.so。
+    // 此时以自身库句柄解析符号：dlopen 自身 soname 会返回已加载的同一个句柄，
+    // dlsym 在该库的符号表里能找到静态链入的 Py* 符号。RTLD_GLOBAL 顺带把符号
+    // 提升进全局组，供后续 dlopen 的 PyO3 abi3 扩展解析。
+    if let Ok(c) = CString::new("libvapor.so") {
+        let h = unsafe { libc::dlopen(c.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL) };
+        if !h.is_null() {
+            vapor_log::log_msg(
+                vapor_log::LOG_INFO,
+                "未找到 libpython*.so，尝试从 libvapor.so 内静态链接的符号解析",
+            );
+            return Ok(h);
+        }
+    }
     Err(())
 }
 
