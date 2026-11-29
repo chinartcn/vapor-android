@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import os
+import threading
 
 from Vapor import ui as V
 
@@ -25,16 +26,18 @@ if "RatingStars" not in V.COMPONENTS:
 __all__ = ["Showcase", "Home", "Detail", "create_app", "main"]
 
 
-def _try_font() -> bool:
-    """有原生字体模块且系统里有字体时，自动装上（中文才能正常显示）。"""
-    try:
-        from Vapor import font
+def _install_font_async() -> None:
+    """后台加载系统字体；首帧先用内置点阵字，切换在帧边界统一应用。"""
+    def worker():
+        try:
+            from Vapor import font
 
-        if font.available() and font.default_font() is not None:
-            return font.install()
-    except Exception:
-        pass
-    return False
+            if font.available() and font.default_font() is not None:
+                font.install(defer=True)
+        except Exception:
+            pass
+
+    threading.Thread(target=worker, daemon=True, name="vapor-font").start()
 
 
 def _sdk():
@@ -210,9 +213,10 @@ class Showcase(V.Component):
 
 
 def create_app(width=None, height=None, use_native=True):
-    _try_font()
     app = V.create_app(Showcase, width=width, height=height, use_native=use_native)
     app.mount()
+    # 字体解析耗时数秒，不能堵首帧：先用内置点阵字上屏，再后台加载并切换。
+    _install_font_async()
     return app
 
 

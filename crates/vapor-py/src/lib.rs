@@ -196,17 +196,22 @@ pub fn py_init(app_dir: *const c_char) -> i32 {
     let builtin = bundled_python_home();
     let mut paths: Vec<String> = Vec::new();
     if !builtin.is_empty() {
-        // 诊断：stdlib 缺失时明确告警（历史上 APK 只带了 libpython，没带标准库，
-        // 导致 `import math` 直接 ModuleNotFoundError，整个 Vapor.ui 回退链崩溃）。
-        let stdlib_os = format!("{builtin}/stdlib/os.py");
-        if !std::path::Path::new(&stdlib_os).exists() {
+        // 诊断：stdlib.zip 缺失时明确告警（历史上 APK 只带了 libpython 没带标准库）。
+        let stdlib_zip = format!("{builtin}/stdlib/stdlib.zip");
+        let stdlib_dir = format!("{builtin}/stdlib");
+        let has_zip = std::path::Path::new(&stdlib_zip).exists();
+        if !has_zip && !std::path::Path::new(&format!("{stdlib_dir}/os.py")).exists() {
             vapor_log::log_msg(
                 vapor_log::LOG_ERROR,
-                &format!("内置 CPython 标准库缺失（{stdlib_os} 不存在），请检查 APK 的 assets/python/stdlib"),
+                &format!("内置 CPython 标准库缺失（{stdlib_zip} 不存在），请检查 APK 的 assets/python/stdlib"),
             );
         }
-        // stdlib 必须显式加入：PYTHONPATH 会被前置到 sys.path。
-        paths.push(format!("{builtin}/stdlib"));
+        // zip 直挂 sys.path：zipimport 从 zip 内读取预编译 .pyc；兼容旧的散文件目录。
+        if has_zip {
+            paths.push(stdlib_zip);
+        } else {
+            paths.push(stdlib_dir);
+        }
         // lib-dynload 按当前进程 ABI 选择：fat APK 里 arm64/arm32 两套 .so 分开存放，
         // 若把另一个 ABI 的目录排在前面，arm32 设备会命中 arm64 的 math.so 等，
         // 报 wrong ELF class 或直接找不到模块。

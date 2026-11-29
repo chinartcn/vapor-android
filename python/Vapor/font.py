@@ -278,8 +278,11 @@ def default_font():
 # 安装到 UI
 # ---------------------------------------------------------------------------
 
-def install(font=None) -> bool:
-    """把字体设为全局文本渲染器（测量 + 绘制）。找不到字体返回 False。"""
+def install(font=None, defer=False) -> bool:
+    """把字体设为全局文本渲染器（测量 + 绘制）。找不到字体返回 False。
+
+    defer=True 时不立即切换，而是挂起，由帧循环在帧边界应用（后台加载字体用）。
+    """
     from . import ui
 
     if font is None:
@@ -290,8 +293,11 @@ def install(font=None) -> bool:
     def render(canvas, text, x, y, color, size):
         return font.draw(canvas, text, x, y, color, size)
 
-    ui.set_text_renderer(render)
-    ui.set_active_font(font)
+    if defer:
+        ui.defer_font(font, render)
+    else:
+        ui.set_text_renderer(render)
+        ui.set_active_font(font)
     _STATE["font"] = font
     return True
 

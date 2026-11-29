@@ -120,10 +120,21 @@ ARM32_STD="$(find_stdlib_dir "$BUILD/cpython/arm32")"
 # 清掉上一轮产物，避免残留旧 stdlib / 旧 .so。
 rm -rf "$ASSETS_PY/stdlib"
 mkdir -p "$ASSETS_PY/stdlib"
-# 纯 Python 标准库用 arm64 的（架构无关）；先整体复制再剔除架构相关的 lib-dynload。
-cp -r "$ARM64_STD/." "$ASSETS_PY/stdlib/"
-rm -rf "$ASSETS_PY/stdlib/lib-dynload" "$ASSETS_PY/stdlib/lib-dynload_"*
-find "$ASSETS_PY/stdlib" -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
+# 纯 Python 标准库打包成单 zip：APK 里只有一个文件，首次安装解压从 ~10s 降到 <1s。
+# zipimport 约束：只放 .pyc、只认同级 legacy .pyc（compileall -b）、magic 必须同版本。
+HOST_PY="$ROOT/build/host-python/install/bin/python3.15"
+[ -x "$HOST_PY" ] || HOST_PY="$ROOT/build/cpython/arm64/bin/python3.15"
+[ -x "$HOST_PY" ] || { echo "[FATAL] 找不到 3.15 宿主解释器（先运行 scripts/build_cpython.sh）" >&2; exit 1; }
+
+"$HOST_PY" -m compileall -b -q -f "$ARM64_STD" -x 'lib-dynload|__pycache__'
+
+( cd "$ARM64_STD" && \
+  find . -name '*.pyc' ! -path '*lib-dynload*' -print0 | \
+  zip -q -0 -@ "$ASSETS_PY/stdlib/stdlib.zip" )
+
+unzip -l "$ASSETS_PY/stdlib/stdlib.zip" | grep -qE 'os\.pyc' || {
+  echo "[FATAL] stdlib.zip 缺少 os.pyc" >&2; exit 1; }
+echo "[ok] stdlib.zip: $(du -sh "$ASSETS_PY/stdlib/stdlib.zip" | cut -f1)"
 
 # 各自的 lib-dynload 按 ABI 分目录；Rust 按当前进程指针宽度选择（python.rs）。
 if [ ! -d "$ARM64_STD/lib-dynload" ]; then

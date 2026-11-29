@@ -9,6 +9,7 @@ _geom = _native.ui
 
 __all__ = [
     "set_text_renderer", "set_active_font", "active_font",
+    "defer_font", "apply_pending_font",
     "text_width", "line_height", "wrap_text",
 ]
 
@@ -35,6 +36,31 @@ def set_active_font(font):
 
 def active_font():
     return _ACTIVE_FONT
+
+
+_PENDING_FONT = None  # (font, renderer)：等待渲染循环在帧边界应用
+
+
+def defer_font(font, renderer):
+    """暂存字体切换；由帧循环在帧边界调用 apply_pending_font 统一应用。
+
+    后台线程加载系统字体后调用，避免渲染中途替换全局渲染器导致半切换状态。
+    """
+    global _PENDING_FONT
+    _PENDING_FONT = (font, renderer)
+
+
+def apply_pending_font():
+    """在帧边界应用挂起的字体切换；返回是否发生了切换。"""
+    global _PENDING_FONT
+    pending = _PENDING_FONT
+    if pending is None:
+        return False
+    _PENDING_FONT = None
+    font, renderer = pending
+    set_active_font(font)
+    set_text_renderer(renderer)
+    return True
 
 
 def text_width(text, size=16.0) -> float:

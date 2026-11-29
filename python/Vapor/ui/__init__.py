@@ -57,6 +57,7 @@ from .base import Rect, Node, _flow, _FRAGMENT, _TEXT, _COMPONENT
 from .colors import rgb, color, with_alpha, _with_alpha, _num
 from .text import (
     set_text_renderer, set_active_font, active_font,
+    defer_font, apply_pending_font,
     text_width, line_height, wrap_text,
 )
 from .canvas import Canvas, Surface, _buffer_address
@@ -84,7 +85,7 @@ __all__ = [
     "ref", "reactive", "computed", "watch", "watch_effect", "effect", "effect_scope",
     "next_tick", "provide", "inject", "batch", "unref", "is_ref",
     "rgb", "color", "with_alpha", "on_tick", "set_text_renderer",
-    "set_active_font", "active_font",
+    "set_active_font", "active_font", "defer_font", "apply_pending_font",
 ]
 
 # 重新导出 core 常用 API，方便 import Vapor.ui as V 后直接使用

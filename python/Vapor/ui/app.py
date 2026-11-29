@@ -14,6 +14,7 @@ from .layout import layout
 from .navigation import Navigator, _resolve_navigator, close_app_navigators
 from .paint import _paint_node
 from .renderer import Renderer, _warn, flush_dirty, has_pending_dirty
+from .text import apply_pending_font
 
 __all__ = ["App", "on_tick", "create_app", "mount"]
 
@@ -144,6 +145,9 @@ class App:
         try:
             while self._running:
                 start = time.monotonic()
+                # 帧边界应用后台加载完成的字体切换，并触发一次重绘。
+                if apply_pending_font():
+                    self._dirty = True
                 self._poll_events()
                 # 空闲跳过：本帧只有确实存在变化（输入 / 动画 / 惯性 / 响应式任务 /
                 # 主动请求重绘）时才全树 layout + 重绘 + 上传。否则只跑一次空的任务
