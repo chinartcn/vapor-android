@@ -1,0 +1,11 @@
+[package]
+name = "vapor-layout"
+version = "1.0.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Vapor 纯 Rust 布局内核（无依赖，可单测）"
+publish = false
+
+[lib]
+name = "vapor_layout"
+path = "src/lib.rs"

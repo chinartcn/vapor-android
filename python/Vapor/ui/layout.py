@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from .base import Rect, Node, _TEXT, _FRAGMENT, _COMPONENT, _flow
 from .colors import _num
-from .text import text_width, line_height, wrap_text
+from .text import text_width, line_height, wrap_text, active_font, _geom
 
 try:  # 文档 A 尚未合入时的空账本：标记全部为 no-op。
     from .dirty import ledger
@@ -225,9 +225,34 @@ def _layout_rec(node, x=0.0, y=0.0, w=None, h=None):
         _shift_children(node, 0.0, -node.scroll_y)
 
 
+def _apply_boxes(root, boxes):
+    """把 Rust 返回的 [(id(node), x, y, w, h)] 写回各节点 box 并标脏。"""
+    index = {}
+    stack = [root]
+    while stack:
+        n = stack.pop()
+        index[id(n)] = n
+        stack.extend(n.children)
+    for nid, bx, by, bw, bh in boxes:
+        n = index.get(nid)
+        if n is None:
+            continue
+        n.box = Rect(bx, by, bw, bh)
+        _mark_box_change(n)
+
+
 def layout(node, x=0.0, y=0.0, w=None, h=None):
-    """每帧布局入口：清空测量缓存（节点尺寸每帧可能变化）后递归布局。"""
+    """每帧布局入口：优先走 Rust 原生布局，异常则回退 Python 递归实现。"""
     _M.clear()
+    if w is not None and h is not None:
+        fn = getattr(_geom, "layout", None)
+        if fn is not None:
+            try:
+                boxes = fn(node, float(x), float(y), float(w), float(h), active_font())
+                _apply_boxes(node, boxes)
+                return
+            except Exception as exc:  # 任何异常都回退，避免整帧崩溃
+                print(f"[Vapor.layout] rust 布局异常，回退 Python: {exc}", flush=True)
     _layout_rec(node, x, y, w, h)
 
 

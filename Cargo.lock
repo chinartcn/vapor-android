@@ -694,6 +694,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "vapor-layout"
+version = "1.0.0"
+
+[[package]]
 name = "vapor-packager"
 version = "1.0.0"
 dependencies = [

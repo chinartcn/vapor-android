@@ -1,0 +1,262 @@
+//! 布局桥接：从 Python 的 Node 树读出属性，构建 [`vapor_layout::Tree`]，跑纯 Rust
+//! 布局，再把每个节点的 box 回传给 Python（由 Python 侧写入 node.box 并标脏）。
+//!
+//! 文本度量优先使用已安装的真实字体（`Font.text_width/line_height/wrap_text`），
+//! 保证与 Python 布局层完全一致的度量；无字体时回退到 text.rs 的估算。
+
+use pyo3::exceptions::PyTypeError;
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyList, PyTuple};
+
+use vapor_layout::{Num, Tree, TAG_FRAGMENT, TAG_OTHER, TAG_TEXT};
+use vapor_layout::{ALIGN_CENTER, ALIGN_END, ALIGN_START, ALIGN_STRETCH};
+
+use crate::text;
+
+fn truthy(v: &Bound<'_, PyAny>) -> bool {
+    v.is_truthy().unwrap_or(false)
+}
+
+fn get<'p>(d: &Bound<'p, PyDict>, key: &str) -> Option<Bound<'p, PyAny>> {
+    d.get_item(key).ok().flatten()
+}
+
+/// 复刻 Python `float(v or 0)`。
+fn f64_or0(v: &Bound<'_, PyAny>) -> f64 {
+    if !truthy(v) {
+        return 0.0;
+    }
+    if let Ok(f) = v.extract::<f64>() {
+        return f;
+    }
+    v.str()
+        .ok()
+        .and_then(|s| s.to_string().trim().parse::<f64>().ok())
+        .unwrap_or(0.0)
+}
+
+fn align_of(s: &str) -> u8 {
+    match s {
+        "center" => ALIGN_CENTER,
+        "end" => ALIGN_END,
+        "stretch" => ALIGN_STRETCH,
+        _ => ALIGN_START,
+    }
+}
+
+/// 复刻 layout.py 的 `_num`：None/auto/"" -> Auto；数字 -> Px；"50%" -> Pct。
+fn to_num(v: Option<Bound<'_, PyAny>>) -> Num {
+    let v = match v {
+        Some(v) => v,
+        None => return Num::Auto,
+    };
+    if let Ok(f) = v.extract::<f64>() {
+        return Num::Px(f);
+    }
+    if let Ok(s) = v.extract::<String>() {
+        let s = s.trim();
+        if s.is_empty() || s == "auto" {
+            return Num::Auto;
+        }
+        if let Some(p) = s.strip_suffix('%') {
+            return p.trim().parse::<f64>().map(Num::Pct).unwrap_or(Num::Auto);
+        }
+        return s.parse::<f64>().map(Num::Px).unwrap_or(Num::Auto);
+    }
+    Num::Auto
+}
+
+/// 复刻 layout.py 的 `_padding` / `_margin`（返回 [左, 上, 右, 下]）。
+fn box4(
+    d: &Bound<'_, PyDict>,
+    base_key: &str,
+    x_key: &str,
+    y_key: &str,
+) -> PyResult<[f64; 4]> {
+    if let Some(v) = get(d, base_key) {
+        let is_seq = v.is_instance_of::<PyList>() || v.is_instance_of::<PyTuple>();
+        if is_seq {
+            let mut vals: Vec<f64> = Vec::new();
+            for it in v.try_iter()? {
+                let x = it?;
+                vals.push(f64_or0(&x));
+            }
+            if vals.is_empty() {
+                return Ok([0.0; 4]);
+            }
+            let last = *vals.last().unwrap();
+            while vals.len() < 4 {
+                vals.push(last);
+            }
+            return Ok([vals[0], vals[1], vals[2], vals[3]]);
+        }
+        let p = f64_or0(&v);
+        let px = match get(d, x_key) {
+            Some(x) => f64_or0(&x),
+            None => p,
+        };
+        let py = match get(d, y_key) {
+            Some(y) => f64_or0(&y),
+            None => p,
+        };
+        return Ok([px, py, px, py]);
+    }
+    let px = match get(d, x_key) {
+        Some(x) => f64_or0(&x),
+        None => 0.0,
+    };
+    let py = match get(d, y_key) {
+        Some(y) => f64_or0(&y),
+        None => 0.0,
+    };
+    Ok([px, py, px, py])
+}
+
+fn build_node(t: &mut Tree, node: &Bound<'_, PyAny>) -> PyResult<usize> {
+    let tag: String = node.getattr("tag")?.extract()?;
+    let props = node.getattr("props")?;
+    let pd = props
+        .cast::<PyDict>()
+        .map_err(|_| PyTypeError::new_err("Node.props 不是 dict"))?;
+
+    let dir_row = get(pd, "dir")
+        .and_then(|v| v.extract::<String>().ok())
+        .map(|s| s == "row")
+        .unwrap_or(false);
+    let pad = box4(pd, "padding", "padding_x", "padding_y")?;
+    let margin = box4(pd, "margin", "margin_x", "margin_y")?;
+    let gap = get(pd, "gap").map(|v| f64_or0(&v)).unwrap_or(0.0);
+    let grow = get(pd, "grow").map(|v| f64_or0(&v)).unwrap_or(0.0);
+    let align = get(pd, "align")
+        .and_then(|v| v.extract::<String>().ok())
+        .map(|s| align_of(&s));
+    let mut justify = get(pd, "justify")
+        .and_then(|v| v.extract::<String>().ok())
+        .map(|s| align_of(&s))
+        .unwrap_or(ALIGN_START);
+    if justify == ALIGN_STRETCH {
+        justify = ALIGN_START;
+    }
+    let stretch = get(pd, "stretch").map(|v| truthy(&v)).unwrap_or(false);
+    let absolute = get(pd, "absolute").map(|v| truthy(&v)).unwrap_or(false);
+    let w = to_num(get(pd, "w"));
+    let h = to_num(get(pd, "h"));
+    let nx = to_num(get(pd, "x"));
+    let ny = to_num(get(pd, "y"));
+    let size = match get(pd, "size") {
+        Some(v) => f64_or0(&v),
+        None => 16.0,
+    };
+    let wrap = get(pd, "wrap").map(|v| truthy(&v)).unwrap_or(false);
+
+    let text_str: String = node.getattr("text")?.extract().unwrap_or_default();
+    let clip: bool = node
+        .getattr("clip")
+        .ok()
+        .and_then(|v| v.extract().ok())
+        .unwrap_or(false);
+    let scroll_y: f64 = node
+        .getattr("scroll_y")
+        .ok()
+        .and_then(|v| v.extract().ok())
+        .unwrap_or(0.0);
+
+    let tag_int = match tag.as_str() {
+        "#text" => TAG_TEXT,
+        "#fragment" => TAG_FRAGMENT,
+        _ => TAG_OTHER,
+    };
+    let id = node.as_ptr() as i64;
+
+    let idx = t.reserve(id);
+    {
+        let n = &mut t.nodes[idx];
+        n.tag = tag_int;
+        n.text = text_str;
+        n.size = size;
+        n.wrap = wrap;
+        n.dir_row = dir_row;
+        n.pad = pad;
+        n.margin = margin;
+        n.gap = gap;
+        n.grow = grow;
+        n.align = align;
+        n.justify = justify;
+        n.stretch = stretch;
+        n.absolute = absolute;
+        n.w = w;
+        n.h = h;
+        n.x = nx;
+        n.y = ny;
+        n.clip = clip;
+        n.scroll_y = scroll_y;
+    }
+
+    let children = node.getattr("children")?;
+    let mut cidx: Vec<usize> = Vec::new();
+    for item in children.try_iter()? {
+        let c = item?;
+        cidx.push(build_node(t, &c)?);
+    }
+    t.nodes[idx].children = cidx;
+    Ok(idx)
+}
+
+struct PyMeasure<'p> {
+    font: Option<Bound<'p, PyAny>>,
+}
+
+impl vapor_layout::Measure for PyMeasure<'_> {
+    fn text_width(&self, s: &str, size: f64) -> f64 {
+        if let Some(f) = &self.font {
+            if let Ok(r) = f.call_method1("text_width", (s, size)) {
+                if let Ok(v) = r.extract::<f64>() {
+                    return v;
+                }
+            }
+        }
+        text::text_width(s, size, 0.0)
+    }
+    fn line_height(&self, size: f64) -> f64 {
+        if let Some(f) = &self.font {
+            if let Ok(r) = f.call_method1("line_height", (size,)) {
+                if let Ok(v) = r.extract::<f64>() {
+                    return v;
+                }
+            }
+        }
+        text::line_height(size)
+    }
+    fn wrap_lines(&self, s: &str, size: f64, max_w: f64) -> usize {
+        if let Some(f) = &self.font {
+            if let Ok(r) = f.call_method1("wrap_text", (s, size, max_w)) {
+                if let Ok(n) = r.len() {
+                    return n.max(1);
+                }
+            }
+        }
+        text::wrap_text(s, size, max_w, 0.0).len().max(1)
+    }
+}
+
+/// 入口：对整棵 Python 节点树做布局，返回 [(id(node), x, y, w, h), ...]。
+#[pyfunction]
+#[pyo3(signature = (root, x, y, w, h, font=None))]
+pub fn layout(
+    root: Bound<'_, PyAny>,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    font: Option<Bound<'_, PyAny>>,
+) -> PyResult<Vec<(i64, f64, f64, f64, f64)>> {
+    let mut t = Tree::new();
+    t.root = build_node(&mut t, &root)?;
+    let m = PyMeasure { font };
+    vapor_layout::layout(&mut t, x, y, w, h, &m);
+    Ok(t
+        .nodes
+        .iter()
+        .map(|n| (n.id, n.box_[0], n.box_[1], n.box_[2], n.box_[3]))
+        .collect())
+}

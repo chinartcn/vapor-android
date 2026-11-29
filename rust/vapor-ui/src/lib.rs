@@ -6,6 +6,7 @@
 use pyo3::prelude::*;
 
 pub mod font;
+pub mod layout_bridge;
 pub mod mat;
 pub mod path;
 pub mod text;
@@ -56,5 +57,6 @@ fn _ui(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(flatten_path, m)?)?;
     m.add_function(wrap_pyfunction!(path_bounds, m)?)?;
     m.add_function(wrap_pyfunction!(path_segment_count, m)?)?;
+    m.add_function(wrap_pyfunction!(layout_bridge::layout, m)?)?;
     Ok(())
 }

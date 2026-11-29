@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/vapor-abi",
     "crates/vapor-core",
+    "crates/vapor-layout",
     "crates/vapor-renderer",
     "crates/vapor-packager",
 ]
