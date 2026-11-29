@@ -341,26 +341,34 @@ mod gles {
                         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels.as_ptr() as *const _);
                     } else if let Some(rs) = regions {
                         let stride = (w * 4) as usize;
+                        // 合并所有脏区为一个外接行带，按「全宽」一次上传。
+                        // ES2 无 GL_UNPACK_ROW_LENGTH，但 x=0/width=w 时源数据按
+                        // stride 连续，可一次覆盖多行；多传的列都是帧缓冲原值，
+                        // 结果等价，且把每帧上百次 glTexSubImage2D 降到 1 次。
+                        let mut miny = h;
+                        let mut maxy = 0;
                         for r in rs {
                             let x = r.x.max(0);
-                            let y = r.y.max(0);
                             let x2 = (r.x + r.w).min(w);
+                            let y = r.y.max(0);
                             let y2 = (r.y + r.h).min(h);
-                            if x2 <= x || y2 <= y {
-                                continue;
+                            if x2 > x && y2 > y {
+                                miny = miny.min(y);
+                                maxy = maxy.max(y2);
                             }
-                            // 帧缓冲每行 stride=w*4，脏区行不连续；ES2 不支持
-                            // GL_UNPACK_ROW_LENGTH，因此按行上传（h=1）。
-                            for row in y..y2 {
-                                let off = row as usize * stride + x as usize * 4;
-                                if off >= pixels.len() {
-                                    break;
+                        }
+                        if maxy > miny {
+                            let off = miny as usize * stride;
+                            if off < pixels.len() {
+                                let rows = ((pixels.len() - off) / stride)
+                                    .min((maxy - miny) as usize);
+                                if rows > 0 {
+                                    glTexSubImage2D(
+                                        GL_TEXTURE_2D, 0, 0, miny, w, rows as i32,
+                                        GL_RGBA, GL_UNSIGNED_BYTE,
+                                        pixels[off..].as_ptr() as *const _,
+                                    );
                                 }
-                                glTexSubImage2D(
-                                    GL_TEXTURE_2D, 0, x, row, x2 - x, 1,
-                                    GL_RGBA, GL_UNSIGNED_BYTE,
-                                    pixels[off..].as_ptr() as *const _,
-                                );
                             }
                         }
                     }
@@ -707,9 +715,18 @@ mod presenter {
         let (m, cv) = cell();
         let mut st = m.lock().unwrap();
         if st.stop {
+            drop(st);
+            // 停止状态下新帧无人消费，归还缓冲避免泄漏。
+            super::fb_pool::give(pixels);
             return;
         }
-        st.pending = Some(Frame { pixels, w, h, regions });
+        // 覆盖前把旧帧缓冲归还池：旧帧 1~3.5MB，直接 drop 会导致长时运行内存缓涨。
+        if let Some(old) = st.pending.replace(Frame { pixels, w, h, regions }) {
+            drop(st);
+            super::fb_pool::give(old.pixels);
+        } else {
+            drop(st);
+        }
         cv.notify_one();
     }
 }

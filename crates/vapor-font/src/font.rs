@@ -44,6 +44,9 @@ pub struct Face {
     cache: Mutex<HashMap<u64, Arc<Glyph>>>,
     /// 字符 advance 宽度缓存（key = (char, size_key)），避免逐帧重复查 ttf-parser。
     advance_cache: Mutex<HashMap<(u32, u64), f32>>,
+    /// 字形存在性缓存（key = char）：measure 的 pick() 每字符都要探测 cmap，
+    /// 缓存后稳定帧几乎不再查表（P1）。
+    presence_cache: Mutex<HashMap<u32, bool>>,
 }
 
 #[inline]
@@ -78,6 +81,7 @@ impl Face {
             index,
             cache: Mutex::new(HashMap::new()),
             advance_cache: Mutex::new(HashMap::new()),
+            presence_cache: Mutex::new(HashMap::new()),
         })
     }
 
@@ -90,7 +94,20 @@ impl Face {
         if ch == ' ' || ch == '\t' || ch == '\n' {
             return true;
         }
-        self.face.glyph_index(ch).is_some()
+        let key = ch as u32;
+        if let Ok(g) = self.presence_cache.lock() {
+            if let Some(&v) = g.get(&key) {
+                return v;
+            }
+        }
+        let present = self.face.glyph_index(ch).is_some();
+        if let Ok(mut g) = self.presence_cache.lock() {
+            if g.len() > 8192 {
+                g.clear();
+            }
+            g.insert(key, present);
+        }
+        present
     }
 
     fn advance_of(&self, ch: char, px: f32) -> f32 {
