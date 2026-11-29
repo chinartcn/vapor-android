@@ -534,14 +534,21 @@ def _prop_type_ok(value, expected):
         return type(value) is expected
 
 
-def _normalize_props(cls, props_in):
-    """归一化并校验 Component.props，兼容两种写法：
+_SCHEMA_CACHE: dict = {}
 
-        props = {"size": 16}
-        props = {"size": {"type": int, "default": 16, "required": True}}
+
+def _props_schema(cls):
+    """按类缓存 props schema（P9）。
+
+    组件 props 定义是类级别的；列表/条件分支频繁重建组件时，每实例重算 schema
+    纯属浪费。缓存键带上 ``id(cls.props)``：类属性 props 被重新赋值时自动失效。
     """
+    props_def = cls.props or {}
+    cached = _SCHEMA_CACHE.get(cls)
+    if cached is not None and cached[0] == id(props_def):
+        return cached[1]
     schema = {}
-    for name, spec in (cls.props or {}).items():
+    for name, spec in props_def.items():
         described = (
             isinstance(spec, Mapping)
             and ("type" in spec or "default" in spec or "required" in spec)
@@ -565,6 +572,17 @@ def _normalize_props(cls, props_in):
                 schema[name] = (None, spec, False)
             else:
                 schema[name] = (type(spec) if spec is not None else None, spec, False)
+    _SCHEMA_CACHE[cls] = (id(props_def), schema)
+    return schema
+
+
+def _normalize_props(cls, props_in):
+    """归一化并校验 Component.props，兼容两种写法：
+
+        props = {"size": 16}
+        props = {"size": {"type": int, "default": 16, "required": True}}
+    """
+    schema = _props_schema(cls)
 
     out = {}
     errors = []
@@ -654,6 +672,10 @@ def _call_setup(raw, instance, props, ctx):
     return dict(out or {})
 
 
+_SETUP_RAW_CACHE: dict = {}
+_SETUP_MISSING = object()
+
+
 class _Instance:
     def __init__(self, cls, node, slots):
         self.cls = cls
@@ -668,12 +690,17 @@ class _Instance:
         self._unmounted = False
 
     def setup(self, props):
-        raw = None
-        for klass in self.cls.__mro__:
-            if "setup" in klass.__dict__:
-                raw = klass.__dict__["setup"]
-                if raw is not None:
-                    break
+        cls = self.cls
+        raw = _SETUP_RAW_CACHE.get(cls, _SETUP_MISSING)
+        if raw is _SETUP_MISSING:
+            # 类级别的 MRO 扫描结果缓存：组件类在运行期不变，重复实例化无需再扫。
+            raw = None
+            for klass in cls.__mro__:
+                if "setup" in klass.__dict__:
+                    raw = klass.__dict__["setup"]
+                    if raw is not None:
+                        break
+            _SETUP_RAW_CACHE[cls] = raw
         return _call_setup(raw, self, props, self.ctx)
 
     def on_cleanup(self, fn):

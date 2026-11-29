@@ -33,14 +33,20 @@ _M = {}
 
 
 def _mark_box_change(node):
-    """对比 prev_box 与 box：旧区域（擦除）+ 新区域（重绘）都标脏。"""
+    """对比 prev_box 与 box：旧区域（擦除）+ 新区域（重绘）都标脏。
+
+    prev_box 原地更新（Rect 可变），避免每帧每节点新建 Rect。
+    """
     old, new = node.prev_box, node.box
-    if old is not None and (old.x, old.y, old.w, old.h) != (new.x, new.y, new.w, new.h):
+    if old is None:
+        node.prev_box = Rect(new.x, new.y, new.w, new.h)
+        return
+    if (old.x, old.y, old.w, old.h) != (new.x, new.y, new.w, new.h):
         if old.w > 0 and old.h > 0:
             ledger.mark_rect(old.x, old.y, old.w, old.h)
         if new.w > 0 and new.h > 0:
             ledger.mark_rect(new.x, new.y, new.w, new.h)
-    node.prev_box = Rect(new.x, new.y, new.w, new.h)
+        old.x, old.y, old.w, old.h = new.x, new.y, new.w, new.h
 
 
 def _padding(node):
@@ -129,7 +135,11 @@ def _layout_rec(node, x=0.0, y=0.0, w=None, h=None):
         w = _measure(node)[0]
     if h is None:
         h = _measure(node)[1]
-    node.box = Rect(x, y, w, h)
+    box = node.box
+    if box is None:
+        node.box = Rect(x, y, w, h)
+    else:
+        box.x, box.y, box.w, box.h = float(x), float(y), float(w), float(h)
     _mark_box_change(node)
     if node.tag in (_TEXT,):
         return
@@ -237,7 +247,11 @@ def _apply_boxes(root, boxes):
         n = index.get(nid)
         if n is None:
             continue
-        n.box = Rect(bx, by, bw, bh)
+        box = n.box
+        if box is None:
+            n.box = Rect(bx, by, bw, bh)
+        else:
+            box.x, box.y, box.w, box.h = float(bx), float(by), float(bw), float(bh)
         _mark_box_change(n)
 
 

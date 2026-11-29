@@ -13,6 +13,7 @@ from __future__ import annotations
 import math
 import re
 import xml.etree.ElementTree as ET
+from functools import lru_cache
 
 from . import _native
 
@@ -46,7 +47,7 @@ def _parse_hex(value: str):
     return None
 
 
-def color_value(value, default=None):
+def _color_value_impl(value, default=None):
     """把 CSS 颜色转成 0xRRGGBB（不带 alpha）。"""
     if value is None:
         return default
@@ -72,6 +73,20 @@ def color_value(value, default=None):
         r, g, b = (int(n * 2.55) if "%" in parts[i] else int(n) for i, n in enumerate(nums))
         return (r << 16) | (g << 8) | b
     return NAMED_COLORS.get(v.lower(), default)
+
+
+@lru_cache(maxsize=512)
+def _color_value_cached(value, default):
+    return _color_value_impl(value, default)
+
+
+def color_value(value, default=None):
+    """把 CSS 颜色转成 0xRRGGBB；相同入参命中 LRU 缓存（静态图标/节点颜色每帧重解析浪费）。"""
+    try:
+        return _color_value_cached(value, default)
+    except TypeError:
+        # 入参不可哈希（如 list）时退化为直接解析，保持行为不变。
+        return _color_value_impl(value, default)
 
 
 def _pack(rgb: int, alpha: int = 255) -> int:

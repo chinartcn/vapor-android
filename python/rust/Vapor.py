@@ -40,6 +40,8 @@ EVT_RESIZE, EVT_RESUME, EVT_PAUSE, EVT_DESTROY = 4, 5, 6, 7
 _initialized = False
 _fb: VaporFramebuffer | None = None
 _view: memoryview | None = None
+# 按像素字节数缓存 ctypes 定长数组类型，避免每帧重复构造 (c_uint8 * n) 巨型类型。
+_ptr_array_cache: dict[int, type] = {}
 
 
 # ---------------------------------------------------------------------------
@@ -91,7 +93,10 @@ def shutdown() -> int:
 
 
 def size() -> tuple[int, int]:
-    fb = _lock()
+    # framebuffer() 每帧会 _lock() 并刷新全局 _fb；此处直接读缓存，避免二次加锁。
+    fb = _fb
+    if fb is None:
+        fb = _lock()
     return fb.width, fb.height
 
 
@@ -115,8 +120,13 @@ def _lock() -> VaporFramebuffer:
     _fb = fb
     n = fb.width * fb.height * 4
     # 把原生指针 cast 成定长数组再取 memoryview：零拷贝读写。
-    PtrArray = __import__("ctypes").c_uint8 * n
-    arr = __import__("ctypes").cast(fb.pixels, __import__("ctypes").POINTER(PtrArray)).contents
+    # 巨型定长数组类型按 n 缓存，避免每帧 c_uint8 * n 重新建类型。
+    import ctypes
+    PtrArray = _ptr_array_cache.get(n)
+    if PtrArray is None:
+        PtrArray = ctypes.c_uint8 * n
+        _ptr_array_cache[n] = PtrArray
+    arr = ctypes.cast(fb.pixels, ctypes.POINTER(PtrArray)).contents
     _view = memoryview(arr).cast("B")
     return fb
 

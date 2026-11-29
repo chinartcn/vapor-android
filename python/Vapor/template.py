@@ -384,14 +384,18 @@ _COMPONENT_NAME = re.compile(r"^[A-Z]")
 
 
 def _compile_expr(expr: str, line: int = 0):
-    """编译模板表达式：先做 AST 沙箱校验，返回已校验的源码串供 _eval 求值。"""
+    """编译模板表达式：做一次 AST 沙箱校验，返回已编译的代码对象。
+
+    返回 code object 后，``_eval`` 在常规路径上不再重复 ast.parse/ast.walk，
+    每帧每个表达式因此省去 2~3 次重复校验与编译（见 P1）。
+    """
     source = expr.strip()
     _validate_expr(source, mode="eval", line=line)
-    return source
+    return _compile_cached(source, "eval")
 
 
 def _eval(code, scope: Scope):
-    """求值模板表达式；源码串会在入口再次校验（编译自 _compile_expr 的更快）。"""
+    """求值模板表达式；源码串兜底时在入口校验（正常路径是 _compile_expr 的 code object）。"""
     if isinstance(code, str):
         _validate_expr(code, mode="eval")
         code = _compile_cached(code, "eval")
@@ -426,15 +430,16 @@ def _compile_handler(expr: str, line: int):
 
         return run_exec
 
+    code = _compile_cached(text, "eval")
+
     def run_eval(event, scope):
-        return _invoke_eval(text, scope.child({"$event": event}))
+        return _invoke_eval(code, scope.child({"$event": event}))
 
     return run_eval
 
 
 def _invoke_eval(code, scope):
-    if isinstance(code, str):
-        _validate_expr(code, mode="eval")
+    # 校验已由 _compile_handler / _compile_expr 完成；_eval 内部对 str 仍会校验兜底。
     value = _eval(code, scope)
     if callable(value):
         event = scope["$event"] if "$event" in scope else None

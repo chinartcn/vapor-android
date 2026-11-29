@@ -13,6 +13,7 @@ re-render，没有 vdom。ref 的读写是 O(1) 链表操作。
 
 from __future__ import annotations
 
+from collections import OrderedDict, deque
 from collections.abc import Iterable, Mapping
 from typing import Any, Callable
 
@@ -500,22 +501,23 @@ def effect_scope(fn: Callable[[], Any]):
 # watch
 # ---------------------------------------------------------------------------
 
-_jobs: list[Callable[[], None]] = []
+# 用 OrderedDict 当去重队列：setdefault 去重 O(1)，popitem(last=False) 头删 O(1)。
+# 去重按对象身份（闭包通常不定义 __eq__），与原先 `job not in _jobs` 的 == 语义一致。
+_jobs: "OrderedDict[Callable[[], None], None]" = OrderedDict()
 
 
 def _queue_job(job: Callable[[], None]) -> None:
-    if job not in _jobs:
-        _jobs.append(job)
+    _jobs.setdefault(job, None)
 
 
 def flush_jobs() -> None:
     """执行排队的 watch 回调与 next_tick()。由渲染循环每帧调用。"""
     _core.flush()
     while _jobs:
-        job = _jobs.pop(0)
+        job, _ = _jobs.popitem(last=False)
         job()
     while _ticks:
-        tick = _ticks.pop(0)
+        tick = _ticks.popleft()
         tick._run()
 
 
@@ -550,24 +552,27 @@ def watch(source, cb: Callable[[Any, Any], None], immediate: bool = False, deep:
         new_value = getter()
         if deep:
             _touch(new_value)
+            raw = to_raw(new_value)
+            snapshot = raw
+        else:
+            raw = to_raw(new_value)
+            snapshot = new_value
         if old is _MISSING:
-            old = _snapshot(new_value, deep)
+            old = snapshot
             if immediate:
-                cb(to_raw(new_value), None)
+                cb(raw, None)
             return
-        snapshot = _snapshot(new_value, deep)
         if _eq(snapshot, old):
             return
         previous = old
         old = snapshot
-        cb(to_raw(new_value), previous)
+        cb(raw, previous)
 
     handle = _core.effect(job, lambda _e: _queue_job(job))
 
     def stop():
         handle.stop()
-        if job in _jobs:
-            _jobs.remove(job)
+        _jobs.pop(job, None)
 
     stop.stop = stop  # 兼容 watch(...).stop 的写法
     return stop
@@ -588,7 +593,7 @@ def watch_effect(fn: Callable[[], Any]):
 # next_tick
 # ---------------------------------------------------------------------------
 
-_ticks: list = []
+_ticks: deque = deque()
 
 
 class _Tick:

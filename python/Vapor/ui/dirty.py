@@ -12,12 +12,14 @@ MERGE_PAD = 1             # 相距 <=1px 的矩形合并，减少碎片
 
 
 class DirtyLedger:
-    __slots__ = ("w", "h", "_full", "_rects")
+    __slots__ = ("w", "h", "_full", "_rects", "_rects_cache", "_cache_valid")
 
     def __init__(self):
         self.w = self.h = 0
         self._full = True           # 默认安全：未配置前一律全帧
         self._rects = []
+        self._rects_cache = []      # 本帧合并结果缓存
+        self._cache_valid = False
 
     def set_canvas(self, w, h):
         """画布尺寸变化时调用：尺寸变了纹理必须重建 → 强制全帧。"""
@@ -25,14 +27,17 @@ class DirtyLedger:
         if (w, h) != (self.w, self.h):
             self.w, self.h = w, h
             self._full = True
+            self._cache_valid = False
 
     def begin_frame(self):
         self._rects = []
+        self._cache_valid = False
         # 注意：不清 _full。full 由 set_canvas / mark_full 置位，由
         # end_frame 复位；保证"本帧一旦判定全帧就全程全帧"。
 
     def mark_full(self):
         self._full = True
+        self._cache_valid = False
 
     def mark_rect(self, x, y, w, h):
         """累加一个脏矩形。full 状态下调用无意义（直接返回）。"""
@@ -49,6 +54,7 @@ class DirtyLedger:
             self.mark_full()
             return
         self._rects.append((x0, y0, x1 - x0, y1 - y0))
+        self._cache_valid = False
         # 区域过多时退化为全帧：多次小上传未必比一次全帧快。
         if len(self._rects) > MAX_REGIONS * 4:
             self.mark_full()
@@ -58,18 +64,27 @@ class DirtyLedger:
         return self._full
 
     def rects(self):
-        """返回合并、裁剪后的脏矩形列表。full 返回空（调用方按全帧处理）。"""
+        """返回合并、裁剪后的脏矩形列表。full 返回空（调用方按全帧处理）。
+
+        结果在本帧内缓存：同一局部帧内 app/paint 多次调用只合并一次（P5）。
+        返回的列表只读，调用方不得原地修改。
+        """
         if self._full:
             return []
+        if self._cache_valid:
+            return self._rects_cache
         merged = _merge(self._rects, self.w, self.h)
         if len(merged) > MAX_REGIONS:
             self.mark_full()
             return []
+        self._rects_cache = merged
+        self._cache_valid = True
         return merged
 
     def end_frame(self):
         self._full = False          # 复位到"待标记"状态；下一帧若无人标记则不上传
         self._rects = []
+        self._cache_valid = False
 
 
 def _merge(rects, w, h):

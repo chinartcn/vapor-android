@@ -228,6 +228,12 @@ def test_exec_handler_rejects_dangerous_statement():
         T._compile_handler("__import__('os').system('echo hi')", 1)
 
 
+def test_compile_expr_rejects_dangerous_expression():
+    """P1：_compile_expr 返回 code object 前必须完成 AST 沙箱校验。"""
+    with pytest.raises(T.TemplateError):
+        T._compile_expr("__import__('os').system('echo pwn')", 1)
+
+
 def test_vmodel_setter_writes_back_to_scope():
     """v-model 的 setter 也走 exec：必须写回组件绑定。"""
     tpl = T.compile_template('<view><input v-model="count" /></view>')

@@ -93,10 +93,11 @@ def _paint_node(canvas, node: Node, clip=None, force=False):
         lh = line_height(size)
         for index, line in enumerate(lines):
             tx = box.x
-            lw = text_width(line, size)
             if align == "center":
+                lw = text_width(line, size)
                 tx = box.x + (box.w - lw) / 2
             elif align == "end":
+                lw = text_width(line, size)
                 tx = box.x + box.w - lw
             canvas.text(line, int(tx), int(box.y + index * lh), c, size)
         return
