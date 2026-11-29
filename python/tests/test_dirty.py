@@ -124,3 +124,32 @@ def test_new_app_forces_full_first_frame():
 
     assert ledger.is_full is True
     assert (ledger.w, ledger.h) == (32, 32)
+
+
+def test_custom_text_renderer_returning_float_does_not_crash():
+    """真实字体渲染器返回 float（native draw 结果），不能被当成外接框 len()。
+    回归：文档1 曾对返回值调用 len()，导致真机首帧 mount 崩溃。"""
+    from Vapor.ui import text as text_mod
+
+    class _Canvas:
+        address = 0
+        length = 0
+        width = 64
+        height = 64
+
+    original = text_mod._TEXT_RENDERER
+    try:
+        # 模拟 font.render -> font.draw -> native raw.draw，返回 float。
+        text_mod.set_text_renderer(lambda *a, **k: 42.0)
+        ledger.set_canvas(64, 64)
+        ledger.end_frame()   # 复位初始 full，进入可登记局部脏区的状态
+        ledger.begin_frame()
+        # 不应抛 TypeError；即使渲染器返回 float，也应走估算框登记脏区。
+        text_mod.draw_text(_Canvas(), "中文", 4, 6, 0xFFFFFFFF, 16)
+        rects = ledger.rects()
+        assert rects, "应登记局部脏区"
+        assert not ledger.is_full, "不应 mark_full"
+        x, y, w, h = rects[0]
+        assert (x, y) == (4, 6) and w > 0 and h > 0
+    finally:
+        text_mod.set_text_renderer(original)

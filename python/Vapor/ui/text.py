@@ -58,20 +58,19 @@ def wrap_text(text, size, max_width) -> list:
 def draw_text(canvas, s, x, y, c, size=16, scale=None):
     """供 Canvas.text 调用：优先自定义渲染器，否则用内置 5x7 点阵。"""
     if _TEXT_RENDERER is not None:
-        # 渲染器可返回实际墨迹外接框 (dx, dy, dw, dh)（相对 x/y）；
-        # 旧渲染器返回 None 时用文本估算框兜底。两者都远小于整屏 mark_full。
-        try:
-            box = _TEXT_RENDERER(canvas, s, x, y, c, size)
-        except TypeError:
-            box = None
-        if box is not None and len(box) >= 4:
-            dx, dy, dw, dh = box[0], box[1], box[2], box[3]
-            ledger.mark_rect(int(x) + int(dx), int(y) + int(dy),
-                             max(1, int(dw)), max(1, int(dh)))
-        else:
-            w = max(1, int(text_width(str(s), float(size))))
-            h = max(1, int(line_height(float(size))))
-            ledger.mark_rect(int(x), int(y), w, h)
+        # 脏区必须在渲染前登记（先标记再绘制），且不能依赖渲染器返回值：
+        # 真实渲染器（font.render -> font.draw -> native raw.draw）返回 float，
+        # 旧实现对它调用 len() 会抛 TypeError，导致首帧 mount 崩溃。
+        # 估算框：优先用真实字体度量；度量不可用时（如纯 Python 回退返回 0）
+        # 退回字符数粗估，确保任何情况下都登记到有效脏区。
+        w = int(text_width(str(s), float(size)))
+        h = int(line_height(float(size)))
+        if w <= 0:
+            w = len(str(s)) * max(1, int(float(size))) + 1
+        if h <= 0:
+            h = max(1, int(float(size))) + 1
+        ledger.mark_rect(int(x), int(y), w, h)
+        _TEXT_RENDERER(canvas, s, x, y, c, size)
         return
     sc = int(scale) if scale else max(1, int(round(size / 7.0)))
     cx = int(x)
