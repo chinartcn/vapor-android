@@ -146,21 +146,8 @@ def _reject(line: int, reason: str, expr: str):
     raise TemplateError(f"{where}模板表达式 {expr!r} 含不安全结构：{reason}")
 
 
-def _validate_expr(code, mode: str = "eval", line: int = 0):
-    """用 ast.walk 校验表达式/语句，拒绝沙箱逃逸结构。
-
-    保留字面量、算术/比较/布尔运算、容器、普通属性访问、白名单函数调用、
-    f-string、下标与条件表达式；拒绝 dunder 属性、import/global/nonlocal、
-    lambda 默认值、危险内建调用以及非常规调用目标（如 ``f()()``）。
-    """
-    if not isinstance(code, str):
-        # 调用方传入已编译代码对象时无法还原 AST；由 _compile_expr 入口保证校验。
-        return
-    try:
-        tree = ast.parse(code, f"<vapor:{line}>", mode=mode)
-    except SyntaxError as exc:
-        raise TemplateError(f"第 {line} 行：表达式非法 {code!r}：{exc.msg}") from exc
-
+def _walk_validate(tree, code: str, mode: str, line: int):
+    """遍历 AST 执行沙箱规则；违规即 _reject（抛 TemplateError）。"""
     for node in ast.walk(tree):
         if isinstance(node, _FORBIDDEN_NODES):
             _reject(line, f"不允许的语法节点 {type(node).__name__}", code)
@@ -202,6 +189,46 @@ def _validate_expr(code, mode: str = "eval", line: int = 0):
             for stmt in node.body:
                 if not isinstance(stmt, _ALLOWED_STATEMENTS):
                     _reject(line, f"不允许的语句 {type(stmt).__name__}", code)
+
+
+@lru_cache(maxsize=1024)
+def _validate_cached(source: str, mode: str) -> bool:
+    """缓存沙箱校验结论：规则是 (source, mode) 的纯函数，与行号无关。
+
+    模板表达式/事件语句会在渲染期与每次事件中反复校验；命中缓存后跳过
+    ast.parse + ast.walk（P1）。行号只影响错误文案，放在拒绝慢路径处理。
+    """
+    try:
+        tree = ast.parse(source, "<vapor>", mode=mode)
+    except SyntaxError:
+        return False
+    try:
+        _walk_validate(tree, source, mode, 0)
+    except TemplateError:
+        return False
+    return True
+
+
+def _validate_expr(code, mode: str = "eval", line: int = 0):
+    """用 ast.walk 校验表达式/语句，拒绝沙箱逃逸结构。
+
+    保留字面量、算术/比较/布尔运算、容器、普通属性访问、白名单函数调用、
+    f-string、下标与条件表达式；拒绝 dunder 属性、import/global/nonlocal、
+    lambda 默认值、危险内建调用以及非常规调用目标（如 ``f()()``）。
+
+    校验结论按 (code, mode) 缓存；仅在拒绝时重新解析以生成带行号的精确错误。
+    """
+    if not isinstance(code, str):
+        # 调用方传入已编译代码对象时无法还原 AST；由 _compile_expr 入口保证校验。
+        return
+    if _validate_cached(code, mode):
+        return
+    # 慢路径（仅非法输入）：带行号重新解析并抛出详细错误。
+    try:
+        tree = ast.parse(code, f"<vapor:{line}>", mode=mode)
+    except SyntaxError as exc:
+        raise TemplateError(f"第 {line} 行：表达式非法 {code!r}：{exc.msg}") from exc
+    _walk_validate(tree, code, mode, line)
 
 
 @lru_cache(maxsize=512)
