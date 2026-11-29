@@ -1,0 +1,13 @@
+[package]
+name = "vapor-geom"
+version = "2.0.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Vapor 几何内核：2D 仿射矩阵 + SVG path 解析/扁平化（PyO3）"
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+pyo3 = { version = "0.30", features = ["abi3-py310"] }

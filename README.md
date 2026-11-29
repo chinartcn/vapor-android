@@ -27,6 +27,8 @@ vapor/
 │   ├── vapor-layout/                # 纯 Rust flex 布局内核（无依赖）
 │   ├── vapor-signals/               # PyO3 响应式内核（被 vapor-reactive 依赖）
 │   ├── vapor-raster/                # PyO3 2D 光栅化（被 vapor-reactive 依赖）
+│   ├── vapor-geom/                  # PyO3 2D 矩阵 + SVG path（被 vapor-ui 依赖）
+│   ├── vapor-font/                  # PyO3 字体光栅化 + 文本度量（被 vapor-ui 依赖）
 │   ├── vapor-renderer/              # app1 纯渲染器 → libvapor.so
 │   └── vapor-packager/              # app2 纯打包器 → libvapor_packager.so
 │       ├── src/axml.rs              # 二进制 AndroidManifest.xml 改写器
@@ -34,7 +36,7 @@ vapor/
 │       └── src/jni_bridge.rs        # Java ↔ Rust 桥接
 ├── rust/                            # 三个 maturin(PyO3) 绑定 crate
 │   ├── vapor-reactive/              # → Vapor._core  组合层（组装 signals + raster）
-│   ├── vapor-ui/                    # → Vapor._ui    SVG path / 矩阵 / 文本度量
+│   ├── vapor-ui/                    # → Vapor._ui   组合层（geom + font + layout 桥接）
 │   └── vapor-sdk/                   # → Vapor._sdk   dlopen C ABI → JNI
 ├── python/rust/                     # 内置 Python 包：import rust.Vapor
 │   ├── Vapor.py                     # 基础渲染 API（共享内存绘图）

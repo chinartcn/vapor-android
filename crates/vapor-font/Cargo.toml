@@ -1,0 +1,17 @@
+[package]
+name = "vapor-font"
+version = "2.0.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Vapor 字体内核：TTF/OTF/TTC 光栅化 + 文本度量（PyO3）"
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+pyo3 = { version = "0.30", features = ["abi3-py310"] }
+# 只用它取字形轮廓（同时支持 glyf 与 CFF/CFF2），光栅化在 font.rs 里自实现
+ttf-parser = "0.25"
+# 无字体时的兜底度量：正确处理 CJK(2) / emoji(2) / 组合符号(0)
+unicode-width = "0.2"

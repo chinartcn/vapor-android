@@ -5,13 +5,11 @@
 
 use pyo3::prelude::*;
 
-pub mod font;
 pub mod layout_bridge;
-pub mod mat;
-pub mod path;
-pub mod text;
 
-use mat::Mat2D;
+use vapor_geom::mat;
+use vapor_geom::mat::Mat2D;
+use vapor_geom::path;
 
 /// 把 SVG path 的 d 字符串扁平化为折线。
 /// 返回 [(closed, [(x, y), ...]), ...]，可直接交给 Canvas.polygon / polyline。
@@ -51,9 +49,9 @@ fn path_segment_count(d: &str) -> usize {
 #[pymodule]
 fn _ui(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
-    font::register(m)?;
+    vapor_font::font::register(m)?;
     mat::register(m)?;
-    text::register(m)?;
+    vapor_font::text::register(m)?;
     m.add_function(wrap_pyfunction!(flatten_path, m)?)?;
     m.add_function(wrap_pyfunction!(path_bounds, m)?)?;
     m.add_function(wrap_pyfunction!(path_segment_count, m)?)?;

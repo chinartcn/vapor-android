@@ -19,6 +19,8 @@ members = [
 exclude = [
     "crates/vapor-signals",
     "crates/vapor-raster",
+    "crates/vapor-geom",
+    "crates/vapor-font",
     "rust/vapor-reactive",
     "rust/vapor-ui",
     "rust/vapor-sdk",

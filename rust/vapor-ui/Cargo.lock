@@ -137,6 +137,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
+name = "vapor-font"
+version = "2.0.0"
+dependencies = [
+ "pyo3",
+ "ttf-parser",
+ "unicode-width",
+]
+
+[[package]]
+name = "vapor-geom"
+version = "2.0.0"
+dependencies = [
+ "pyo3",
+]
+
+[[package]]
 name = "vapor-layout"
 version = "1.0.0"
 
@@ -145,7 +161,7 @@ name = "vapor-ui"
 version = "2.0.0"
 dependencies = [
  "pyo3",
- "ttf-parser",
- "unicode-width",
+ "vapor-font",
+ "vapor-geom",
  "vapor-layout",
 ]

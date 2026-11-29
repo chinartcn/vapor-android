@@ -10,7 +10,7 @@ use pyo3::types::{PyList, PyTuple};
 use vapor_layout::{Num, Tree, TAG_FRAGMENT, TAG_OTHER, TAG_TEXT};
 use vapor_layout::{ALIGN_CENTER, ALIGN_END, ALIGN_START, ALIGN_STRETCH};
 
-use crate::text;
+use vapor_font::text;
 
 fn truthy(v: &Bound<'_, PyAny>) -> bool {
     v.is_truthy().unwrap_or(false)
