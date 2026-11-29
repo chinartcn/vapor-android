@@ -44,13 +44,18 @@ python3 scripts/check_cpython_version.py
 echo "========== [3/7] Rust 双架构交叉编译（cargo-ndk） =========="
 rustup target add aarch64-linux-android armv7-linux-androideabi 2>/dev/null || true
 command -v cargo-ndk >/dev/null || { echo "缺少 cargo-ndk（cargo install cargo-ndk）" >&2; exit 1; }
-# 渲染器：两个架构都产出 libvapor.so
-# 注意：新版 cargo-ndk 要求 -p 放在 build 之后（转发给 cargo）
-cargo ndk -t arm64-v8a -t armeabi-v7a -o "$BUILD/jniLibs/renderer" \
-    build --release -p vapor-renderer
-# 打包器：两个架构都产出 libvapor_packager.so
-cargo ndk -t arm64-v8a -t armeabi-v7a -o "$BUILD/jniLibs/packager" \
-    build --release -p vapor-packager
+# 一次 cargo ndk 调用同时构建渲染器与打包器：两个 crate 共享同一份 vapor-core
+# 编译产物，避免原先「两次调用各编一遍 vapor-core」（实测每架构重复编译 4 次 → 2 次）。
+# 注意：新版 cargo-ndk 要求 -p 放在 build 之后（转发给 cargo）。
+cargo ndk -t arm64-v8a -t armeabi-v7a -o "$BUILD/jniLibs/all" \
+    build --release -p vapor-renderer -p vapor-packager
+# 按 app 分发：渲染器只要 libvapor.so，打包器只要 libvapor_packager.so。
+# （libpython 与共享库的补齐在第 4 步完成。）
+for abi in arm64-v8a armeabi-v7a; do
+  mkdir -p "$BUILD/jniLibs/renderer/$abi" "$BUILD/jniLibs/packager/$abi"
+  cp -f "$BUILD/jniLibs/all/$abi/libvapor.so" "$BUILD/jniLibs/renderer/$abi/"
+  cp -f "$BUILD/jniLibs/all/$abi/libvapor_packager.so" "$BUILD/jniLibs/packager/$abi/"
+done
 
 echo "========== [4/7] 把 CPython 运行库注入 jniLibs =========="
 # 不同来源的 libpython 位置不同：
@@ -81,6 +86,12 @@ copy_libpython arm32 "$BUILD/jniLibs/renderer/armeabi-v7a" \
 cp -r "$BUILD/jniLibs/renderer/." "$BUILD/jniLibs/packager/"
 
 echo "========== [5/7] 把 rust.Vapor 内置 Python 包 + 逻辑示例放进 assets =========="
+# --no-build-isolation 依赖宿主已安装 setuptools/wheel；缺失时自动补装，
+# 避免在干净环境（CI/精简镜像）里因 Cannot import 'setuptools.build_meta' 中断。
+if ! python3 -c "import setuptools.build_meta, wheel" >/dev/null 2>&1; then
+  echo "[info] 缺少 setuptools/wheel，安装构建依赖"
+  python3 -m pip install -q --upgrade setuptools wheel
+fi
 python3 -m pip wheel ./python -w "$OUT" --no-deps --no-build-isolation
 ASSETS="$ROOT/android/renderer/app/src/main/assets"
 ASSETS_PY="$ASSETS/python"
@@ -135,7 +146,15 @@ done
 echo "[ok] stdlib: $(du -sh "$ASSETS_PY/stdlib" | cut -f1)，lib-dynload arm64/arm32 均就绪"
 
 # PyO3 扩展（Vapor._core / _ui / _sdk）
-./scripts/build_android_pyext.sh
+# CI 的 apk job 已通过 artifact 预置 build/pyext，此时设 VAPOR_SKIP_PYEXT=1 直接复用，
+# 避免重复交叉编译三个 crate × 两架构。
+if [ "${VAPOR_SKIP_PYEXT:-0}" = "1" ] \
+   && [ -f "build/pyext/arm64-v8a/Vapor/_core.so" ] \
+   && [ -f "build/pyext/armeabi-v7a/Vapor/_core.so" ]; then
+  echo "[reuse] 复用已有 PyO3 扩展（VAPOR_SKIP_PYEXT=1，跳过交叉编译）"
+else
+  ./scripts/build_android_pyext.sh
+fi
 # 纯 Python 包放进 assets/python/site-packages；原生扩展按 ABI 分目录（Java 侧按机型拷贝）
 mkdir -p "$ASSETS_PY/site-packages"
 cp -r python/Vapor "$ASSETS_PY/site-packages/"

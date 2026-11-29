@@ -122,6 +122,13 @@ jobs:
           key: pyext-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust/**/Cargo.lock', 'rust/**/Cargo.toml', 'rust/**/*.rs', 'rust/*.rs') }}
           restore-keys: |
             pyext-${{ runner.os }}-
+      - name: Cache Cargo 构建产物（renderer/packager）
+        uses: actions/cache@v4
+        with:
+          path: target
+          key: target-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'crates/**/Cargo.toml', 'crates/**/*.rs') }}
+          restore-keys: |
+            target-${{ runner.os }}-
       - name: 安装 cargo-ndk（有缓存则跳过）
         run: command -v cargo-ndk >/dev/null || cargo install cargo-ndk --locked
       - run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
@@ -139,6 +146,7 @@ jobs:
           ANDROID_HOME: ${{ env.ANDROID_SDK_ROOT }}
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
           VAPOR_OFFLINE: "1"
+          VAPOR_SKIP_PYEXT: "1"   # 已从 artifact 预置 build/pyext，跳过重复交叉编译
         run: ./scripts/build_all.sh
       - uses: actions/upload-artifact@v4
         with:

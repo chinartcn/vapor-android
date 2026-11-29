@@ -128,7 +128,25 @@ jobs:
         with:
           ndk-version: r27c
           add-to-path: true
-      - run: cargo install cargo-ndk --locked
+      - name: Cache Cargo（registry + cargo-ndk）
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/cargo-ndk
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'crates/**/Cargo.toml', 'rust/**/Cargo.toml', 'rust/**/Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
+      - name: Cache PyO3 构建产物
+        uses: actions/cache@v4
+        with:
+          path: build/target-pyext
+          key: pyext-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust/**/Cargo.lock', 'rust/**/Cargo.toml', 'rust/**/*.rs', 'rust/*.rs') }}
+          restore-keys: |
+            pyext-${{ runner.os }}-
+      - name: 安装 cargo-ndk（有缓存则跳过）
+        run: command -v cargo-ndk >/dev/null || cargo install cargo-ndk --locked
       - name: 交叉编译三个 PyO3 crate（abi3，无需目标解释器）
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
