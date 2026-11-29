@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 from ..ui import rgb, with_alpha
 from ..ui import color as parse_color
 from ..theme import current_theme
@@ -34,6 +36,28 @@ def state_mask(node, props) -> set[str]:
     if getattr(node, "hover", False):
         states.add("hover")
     return states
+
+
+_STATE_BITS = {"pressed": 1, "hover": 2, "disabled": 4}
+
+
+def state_mask_bits(node, props) -> int:
+    """state_mask 的可哈希版本：返回位掩码，用于缓存 state layer 解析结果。"""
+    if props.get("disabled") or props.get("enabled") is False:
+        return _STATE_BITS["disabled"]
+    mask = 0
+    if getattr(node, "pressed", False):
+        mask |= _STATE_BITS["pressed"]
+    if getattr(node, "hover", False):
+        mask |= _STATE_BITS["hover"]
+    return mask
+
+
+@lru_cache(maxsize=512)
+def _resolve_state_layer(content: int, mask: int):
+    """按 (内容色, 状态位掩码) 缓存 StateLayer 解析，避免每帧新建对象与 set。"""
+    names = {name for name, bit in _STATE_BITS.items() if mask & bit}
+    return StateLayer(content, names).resolved()
 
 
 def bind_node(r, node, props, skip=()) -> None:
@@ -122,10 +146,10 @@ def soft_shadow(canvas, box, radius, layers=5, spread=8, strength=0.10) -> None:
 
 def paint_state_layer(canvas, node, props, box, radius, content: int) -> None:
     """按当前状态绘制一层 state layer（不处理 disabled 的父级合成）。"""
-    states = state_mask(node, props)
-    if not states:
+    mask = state_mask_bits(node, props)
+    if not mask:
         return
-    resolved = StateLayer(content, states).resolved()
+    resolved = _resolve_state_layer(int(content), mask)
     if resolved is None:
         return
     layer_color, opacity = resolved

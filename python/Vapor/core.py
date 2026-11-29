@@ -629,7 +629,12 @@ _instance_stack: list[dict] = []
 
 
 def push_instance(instance) -> None:
-    _instance_stack.append({"instance": instance, "provides": {}})
+    parent = _instance_stack[-1]["resolved"] if _instance_stack else {}
+    _instance_stack.append({
+        "instance": instance,
+        "provides": {},
+        "resolved": dict(parent),
+    })
 
 
 def pop_instance() -> None:
@@ -640,7 +645,13 @@ def pop_instance() -> None:
 def provide(key, value) -> None:
     if not _instance_stack:
         raise RuntimeError("provide() 必须在组件 setup 内调用")
-    _instance_stack[-1]["provides"][key] = value
+    frame = _instance_stack[-1]
+    frame["provides"][key] = value
+    # 同步刷新本帧的合并快照（父帧快照 + 本帧 provides），inject 可 O(1) 命中。
+    parent = {}
+    if len(_instance_stack) > 1:
+        parent = _instance_stack[-2].get("resolved") or {}
+    frame["resolved"] = {**parent, **frame["provides"]}
 
 
 def inject(key, default=None, required=False):
@@ -649,9 +660,15 @@ def inject(key, default=None, required=False):
     required=True 时若整条实例链都没有提供该 key，抛出 RuntimeError（含 key 名）；
     默认仍返回 default，保持向后兼容。
     """
-    for frame in reversed(_instance_stack):
-        if key in frame["provides"]:
-            return frame["provides"][key]
+    if _instance_stack:
+        resolved = _instance_stack[-1].get("resolved")
+        if resolved is not None:
+            if key in resolved:
+                return resolved[key]
+        else:  # 兼容手工构造的旧帧（无 resolved 快照）：退回线性查找
+            for frame in reversed(_instance_stack):
+                if key in frame["provides"]:
+                    return frame["provides"][key]
     if required:
         raise RuntimeError(f"inject() 未找到 provide 的值: key={key!r}")
     return default

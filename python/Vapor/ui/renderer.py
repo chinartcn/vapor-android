@@ -302,27 +302,32 @@ class Renderer:
         self._new_effect(apply, node=node)
 
     def bind_if(self, frag, branches):
-        current = {"nodes": []}
+        current = {"nodes": [], "branch": None}
 
         def apply():
-            target = None
-            for cond, build in branches:
+            target = -1
+            for i, (cond, build) in enumerate(branches):
                 try:
                     if cond():
-                        target = build
+                        target = i
                         break
                 except Exception as exc:
                     _warn(f"v-if 求值失败: {exc}")
+                    target = -1
                     break
+            # 分支未变：不重建子树（cond 已求值，依赖仍然建立）。
+            if target == current["branch"]:
+                return
+            current["branch"] = target
             for node in current["nodes"]:
                 _mark_subtree(node)
                 node.dispose()
                 node.remove()
             current["nodes"] = []
-            if target is not None:
+            if target >= 0:
                 self._push_bucket(frag.effects)
                 try:
-                    nodes = target()
+                    nodes = branches[target][1]()
                 finally:
                     self._pop_bucket()
                 frag.add(*nodes)
