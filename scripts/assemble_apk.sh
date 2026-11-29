@@ -51,7 +51,9 @@ AAPT_ARGS=(
   --version-name 1.0.0
 )
 if [ -d "$RES" ] && [ -n "$(ls -A "$RES" 2>/dev/null)" ]; then
-  AAPT_ARGS+=(-R "$RES_ZIP")
+  # -R 传入编译后的资源包时 aapt2 按 overlay 处理，新增资源（如自定义
+  # style/drawable）需 --auto-add-overlay 才允许，否则报 "does not override".
+  AAPT_ARGS+=(-R "$RES_ZIP" --auto-add-overlay)
 fi
 [ -d "$ASSETS" ] && AAPT_ARGS+=(-A "$ASSETS")
 "$BT/aapt2" "${AAPT_ARGS[@]}"

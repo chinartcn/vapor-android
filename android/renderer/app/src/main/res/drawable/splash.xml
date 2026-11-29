@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 启动页背景：纯色，覆盖解压/初始化阶段，避免系统默认白屏闪烁。
+     SurfaceView 创建后会自动盖住本背景，首帧上屏即不可见。 -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@android:color/black" />
+</layer-list>

@@ -123,7 +123,7 @@
         <activity
             android:name="com.vapor.RendererActivity"
             android:label="Vapor Shell"
-            android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
+            android:theme="@style/VaporSplashTheme"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="true">
             <intent-filter>

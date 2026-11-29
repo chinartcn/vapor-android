@@ -247,6 +247,18 @@ pub fn py_init(app_dir: *const c_char) -> i32 {
         );
     }
 
+    // 启动性能：初始化前精简解释器启动路径。
+    // PYTHONNOUSERSITE 跳过 user site-packages 扫描；PYTHONOPTIMIZE=1 去掉 assert
+    // （不可用 =2，会清空 docstring，presets.manifest 依赖 __doc__）。
+    // overwrite=0：不覆盖调用方显式设置的值。
+    unsafe {
+        for (k, v) in [("PYTHONNOUSERSITE", "1"), ("PYTHONOPTIMIZE", "1")] {
+            let key = CString::new(k).unwrap_or_default();
+            let val = CString::new(v).unwrap_or_default();
+            libc::setenv(key.as_ptr(), val.as_ptr(), 0);
+        }
+    }
+
     // 用 PyConfig 初始化；返回 PyStatus 可检查失败，避免 fatal exit 杀死渲染器进程。
     let api_guard = PY_API.lock().unwrap();
     let api = api_guard.as_ref().unwrap();
