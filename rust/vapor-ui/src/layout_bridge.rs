@@ -4,9 +4,8 @@
 //! 文本度量优先使用已安装的真实字体（`Font.text_width/line_height/wrap_text`），
 //! 保证与 Python 布局层完全一致的度量；无字体时回退到 text.rs 的估算。
 
-use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyTuple};
+use pyo3::types::{PyList, PyTuple};
 
 use vapor_layout::{Num, Tree, TAG_FRAGMENT, TAG_OTHER, TAG_TEXT};
 use vapor_layout::{ALIGN_CENTER, ALIGN_END, ALIGN_START, ALIGN_STRETCH};
@@ -17,8 +16,14 @@ fn truthy(v: &Bound<'_, PyAny>) -> bool {
     v.is_truthy().unwrap_or(false)
 }
 
-fn get<'p>(d: &Bound<'p, PyDict>, key: &str) -> Option<Bound<'p, PyAny>> {
-    d.get_item(key).ok().flatten()
+/// 读取 props 的某个键。props 既可能是普通 dict，也可能是组件节点的
+/// `core.Reactive` 等 Mapping 包装对象，因此统一走 `.get(key)`，不强制 `PyDict`。
+/// 返回 None 表示键缺失或值为 None。
+fn get<'p>(d: &Bound<'p, PyAny>, key: &str) -> Option<Bound<'p, PyAny>> {
+    match d.call_method1("get", (key,)) {
+        Ok(v) if !v.is_none() => Some(v),
+        _ => None,
+    }
 }
 
 /// 复刻 Python `float(v or 0)`。
@@ -68,7 +73,7 @@ fn to_num(v: Option<Bound<'_, PyAny>>) -> Num {
 
 /// 复刻 layout.py 的 `_padding` / `_margin`（返回 [左, 上, 右, 下]）。
 fn box4(
-    d: &Bound<'_, PyDict>,
+    d: &Bound<'_, PyAny>,
     base_key: &str,
     x_key: &str,
     y_key: &str,
@@ -115,9 +120,7 @@ fn box4(
 fn build_node(t: &mut Tree, node: &Bound<'_, PyAny>) -> PyResult<usize> {
     let tag: String = node.getattr("tag")?.extract()?;
     let props = node.getattr("props")?;
-    let pd = props
-        .cast::<PyDict>()
-        .map_err(|_| PyTypeError::new_err("Node.props 不是 dict"))?;
+    let pd = &props;
 
     let dir_row = get(pd, "dir")
         .and_then(|v| v.extract::<String>().ok())
