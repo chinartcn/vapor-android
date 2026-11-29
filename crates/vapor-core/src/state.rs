@@ -18,7 +18,6 @@ pub struct State {
     pub generation: u64,
     pub bg_color: u32,
     pub title: String,
-    pub events: VecDeque<VaporEvent>,
     pub app_dir: String,
     pub private_dir: String,
     pub external_dir: String,
@@ -40,7 +39,6 @@ impl Default for State {
             generation: 0,
             bg_color: 0xFF101418, // 0xAARRGGBB：深灰蓝
             title: "Vapor".into(),
-            events: VecDeque::with_capacity(128),
             app_dir: String::new(),
             private_dir: String::new(),
             external_dir: String::new(),
@@ -160,6 +158,38 @@ pub fn unlock_framebuffer() -> i32 {
     s.fb_locked = false;
     s.generation = s.generation.wrapping_add(1);
     VAPOR_OK
+}
+
+// ---------------------------------------------------------------------------
+// 输入事件队列（与 State 主锁解耦）
+// ---------------------------------------------------------------------------
+// 之前事件队列放在 State 里，push_event / poll_event 都要抢同一把大锁；
+// 而 present 上传纹理 + eglSwapBuffers 全程持锁，导致 UI 线程的 nativeTouch
+// 被一帧的上屏阻塞（点击延迟 ~1s 的直接来源）。这里用独立小锁，输入投递
+// 与渲染/布局互不阻塞。
+static EVENTS: OnceLock<Mutex<VecDeque<VaporEvent>>> = OnceLock::new();
+
+fn events() -> &'static Mutex<VecDeque<VaporEvent>> {
+    EVENTS.get_or_init(|| Mutex::new(VecDeque::with_capacity(128)))
+}
+
+/// 投递一条输入事件（UI 线程调用，极短临界区）。
+pub fn push_event(e: VaporEvent) {
+    if let Ok(mut q) = events().lock() {
+        if q.len() < 256 {
+            q.push_back(e);
+        }
+    }
+}
+
+/// 取一条输入事件（逻辑线程调用）。
+pub fn pop_event() -> Option<VaporEvent> {
+    events().lock().ok().and_then(|mut q| q.pop_front())
+}
+
+/// 当前排队事件数量。
+pub fn event_len() -> i32 {
+    events().lock().map(|q| q.len() as i32).unwrap_or(0)
 }
 
 pub fn lock_framebuffer(out: *mut VaporFramebuffer) -> i32 {

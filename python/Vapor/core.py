@@ -29,8 +29,43 @@ __all__ = [
     "to_raw", "to_reactive", "to_ref", "to_refs", "mark_raw",
     "watch", "watch_effect", "effect", "effect_scope", "batch", "untrack",
     "next_tick", "flush_jobs", "provide", "inject", "push_instance", "pop_instance",
-    "stats",
+    "stats", "spawn",
 ]
+
+
+# ---------------------------------------------------------------------------
+# 后台任务：把耗时操作丢到线程池，避免阻塞帧循环
+# ---------------------------------------------------------------------------
+import concurrent.futures as _futures
+
+_POOL = None
+
+
+def spawn(fn, *args, on_done=None, **kwargs):
+    """在后台线程池执行 ``fn(*args, **kwargs)``，返回 Future。
+
+    事件回调 / on_tick 里**不要**放耗时操作（网络、文件、加解密、大计算），
+    否则会阻塞帧循环、拖慢点击响应。把这类工作交给 ``spawn``，只在 ``on_done``
+    里把结果写回状态（状态写入应尽量轻，真正的重绘由帧循环完成）。
+    """
+    global _POOL
+    if _POOL is None:
+        _POOL = _futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="vapor-worker")
+    fut = _POOL.submit(fn, *args, **kwargs)
+    if on_done is not None:
+        def _cb(f):
+            try:
+                if f.cancelled():
+                    return
+                exc = f.exception()
+                if exc is not None:
+                    print(f"[vapor] spawn 任务异常: {exc}", flush=True)
+                    return
+                on_done(f.result())
+            except Exception as inner:  # 回调自身异常不应吞掉或崩溃
+                print(f"[vapor] spawn 回调异常: {inner}", flush=True)
+        fut.add_done_callback(_cb)
+    return fut
 
 
 # ---------------------------------------------------------------------------

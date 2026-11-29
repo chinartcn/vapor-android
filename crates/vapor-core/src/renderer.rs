@@ -29,6 +29,7 @@ mod gles {
         pub fn eglCreateContext(d: EGLDisplay, cfg: EGLDisplay, share: EGLContext, attrs: *const i32) -> EGLContext;
         pub fn eglMakeCurrent(d: EGLDisplay, draw: EGLSurface, read: EGLSurface, ctx: EGLContext) -> i32;
         pub fn eglSwapBuffers(d: EGLDisplay, s: EGLSurface) -> i32;
+        pub fn eglSwapInterval(d: EGLDisplay, interval: i32) -> i32;
         pub fn eglGetError() -> i32;
         pub fn eglDestroySurface(d: EGLDisplay, s: EGLSurface) -> i32;
         pub fn eglDestroyContext(d: EGLDisplay, c: EGLContext) -> i32;
@@ -197,6 +198,13 @@ mod gles {
         ) -> Result<Self, String> {
             unsafe {
                 eglMakeCurrent(display, surface, surface, context);
+                // 显式设置交换间隔：默认 1（跟随 VSync，防撕裂）。
+                // 可用 VAPOR_SWAP_INTERVAL=0 关闭 VSync 等待以进一步降延迟（可能撕裂）。
+                let interval: i32 = std::env::var("VAPOR_SWAP_INTERVAL")
+                    .ok()
+                    .and_then(|v| v.trim().parse().ok())
+                    .unwrap_or(1);
+                eglSwapInterval(display, interval);
                 let mut tex = 0u32;
                 glGenTextures(1, &mut tex);
                 glBindTexture(GL_TEXTURE_2D, tex);
@@ -445,6 +453,8 @@ pub fn init_from_window(window: *mut std::ffi::c_void) {
         match GlState::new(d, surf, ctx, window, es2) {
             Ok(gl) => {
                 GL_STATE.lock().unwrap().replace(gl);
+                // 启动独立渲染线程，接管纹理上传与 eglSwapBuffers。
+                presenter::start();
             }
             Err(e) => {
                 // 着色器编译/链接失败必须显式暴露，不能静默黑屏。
@@ -461,6 +471,8 @@ pub fn init_from_window(window: *mut std::ffi::c_void) {
 pub fn destroy() {
     #[cfg(target_os = "android")]
     {
+        // 先停渲染线程并等待其退出，再释放 GL/EGL，避免渲染线程在用已销毁的 surface。
+        presenter::stop();
         use gles::*;
         let old = GL_STATE.lock().ok().and_then(|mut g| g.take());
         if let Some(gl) = old {
@@ -482,27 +494,120 @@ pub fn destroy() {
 #[cfg(target_os = "android")]
 static GL_STATE: std::sync::Mutex<Option<gles::GlState>> = std::sync::Mutex::new(None);
 
-/// 提交一帧：把当前帧缓冲上传并绘制（全帧）。
+/// 提交一帧：把当前帧缓冲上传并上屏（全帧）。
 pub fn present() {
     present_regions(None);
 }
 
-/// 局部提交：只上传 `regions` 覆盖的区域；`None` / 空 / 覆盖整屏均按全帧处理。
-pub fn present_regions(regions: Option<&[VaporRect]>) {
-    let s = match crate::state::state().lock() {
-        Ok(g) => g,
-        Err(_) => return,
-    };
+// ---------------------------------------------------------------------------
+// 帧发布 + 独立渲染线程
+// ---------------------------------------------------------------------------
+// 逻辑线程（Python）只负责把当前帧缓冲「发布」出去；真正的 GL 纹理上传和
+// eglSwapBuffers 在独立渲染线程完成。这样：
+//   1. 逻辑线程写下一帧（写 s.framebuffer 快照）与上一帧上屏互不阻塞；
+//   2. 逻辑线程不会因为 eglSwapBuffers 被 VSync/缓冲队列阻塞而推迟事件轮询，
+//      点击→画面刷新的延迟不再被上屏拖累。
+#[cfg(target_os = "android")]
+mod presenter {
+    use super::GL_STATE;
+    use std::sync::{Condvar, Mutex, OnceLock};
+
+    pub struct Frame {
+        pub pixels: Vec<u8>,
+        pub w: i32,
+        pub h: i32,
+    }
+    struct PubState {
+        pending: Option<Frame>,
+        stop: bool,
+    }
+
+    static PUB: OnceLock<(Mutex<PubState>, Condvar)> = OnceLock::new();
+    static THREAD: OnceLock<Mutex<Option<std::thread::JoinHandle<()>>>> = OnceLock::new();
+
+    fn cell() -> &'static (Mutex<PubState>, Condvar) {
+        PUB.get_or_init(|| {
+            (Mutex::new(PubState { pending: None, stop: false }), Condvar::new())
+        })
+    }
+    fn thread_slot() -> &'static Mutex<Option<std::thread::JoinHandle<()>>> {
+        THREAD.get_or_init(|| Mutex::new(None))
+    }
+
+    pub fn start() {
+        let mut slot = thread_slot().lock().unwrap();
+        if slot.is_some() {
+            return;
+        }
+        cell().0.lock().unwrap().stop = false;
+        let handle = std::thread::Builder::new()
+            .name("vapor-render".into())
+            .spawn(|| loop {
+                let frame = {
+                    let (m, cv) = cell();
+                    let mut st = m.lock().unwrap();
+                    while st.pending.is_none() && !st.stop {
+                        st = cv.wait(st).unwrap();
+                    }
+                    if st.stop {
+                        return;
+                    }
+                    match st.pending.take() {
+                        Some(f) => f,
+                        None => continue,
+                    }
+                };
+                // 上屏在渲染线程：只锁 GL_STATE（仅本线程与 init/destroy 触碰，几乎无竞争）。
+                if let Ok(mut g) = GL_STATE.lock() {
+                    if let Some(gl) = g.as_mut() {
+                        gl.draw(&frame.pixels, frame.w, frame.h, None);
+                    }
+                }
+            })
+            .ok();
+        *slot = handle;
+    }
+
+    pub fn stop() {
+        {
+            let (m, cv) = cell();
+            let mut st = m.lock().unwrap();
+            st.stop = true;
+            st.pending = None;
+            cv.notify_all();
+        }
+        let mut slot = thread_slot().lock().unwrap();
+        if let Some(h) = slot.take() {
+            let _ = h.join();
+        }
+    }
+
+    /// 发布一帧快照（覆盖未处理的旧帧，保持「最新帧优先」，避免积压）。
+    pub fn publish(pixels: Vec<u8>, w: i32, h: i32) {
+        let (m, cv) = cell();
+        let mut st = m.lock().unwrap();
+        if st.stop {
+            return;
+        }
+        st.pending = Some(Frame { pixels, w, h });
+        cv.notify_one();
+    }
+}
+
+/// 提交一帧：逻辑线程只做「锁内整帧快照 + 发布」，不参与 GL/swap。
+/// 快照开销约 1MB memcpy（<1ms），远小于持锁做 swap 的代价。
+pub fn present_regions(_regions: Option<&[VaporRect]>) {
     #[cfg(target_os = "android")]
     {
-        if let Some(gl) = GL_STATE.lock().unwrap().as_mut() {
-            gl.draw(&s.framebuffer, s.width, s.height, regions);
-        }
+        let snap = match crate::state::state().lock() {
+            Ok(s) => (s.framebuffer.clone(), s.width, s.height),
+            Err(_) => return,
+        };
+        presenter::publish(snap.0, snap.1, snap.2);
     }
     #[cfg(not(target_os = "android"))]
     {
-        // 本机验证：仅记录帧提交，不落盘（避免高频 IO）。
-        let _ = (&s.framebuffer, s.width, s.height, regions);
+        let _ = _regions;
     }
 }
 

@@ -95,10 +95,13 @@ class App:
             if self.root is not None:
                 # effect 可能在帧外同步执行，先落账再布局（begin_frame 已清空过）。
                 flush_dirty()
+                _tl = time.monotonic()
                 layout(self.root, 0, 0, self.width, self.height)
+                self._t_layout = time.monotonic() - _tl
                 canvas = self.surface.canvas()
                 bg = color(self.background)
                 rects = ledger.rects() if self.dirty_rects else None
+                _tp = time.monotonic()
                 if self.dirty_rects and not ledger.is_full and not rects:
                     # 本帧没有任何变化：不重绘、不上传（present([]) 会被当作全帧）。
                     pass
@@ -112,7 +115,10 @@ class App:
                         for x, y, w, h in rects:
                             canvas.fill_rect(x, y, w, h, bg)
                     _paint_node(canvas, self.root)
+                    self._t_paint = time.monotonic() - _tp
+                    _tq = time.monotonic()
                     self.surface.present(rects)
+                    self._t_present = time.monotonic() - _tq
         finally:
             if self.dirty_rects:
                 ledger.end_frame()
@@ -127,6 +133,7 @@ class App:
         stat_frames = 0
         stat_renders = 0
         stat_ms = 0.0
+        stat_layout = stat_paint = stat_present = 0.0
         try:
             while self._running:
                 start = time.monotonic()
@@ -147,16 +154,22 @@ class App:
                     t_render = time.monotonic()
                     self.tick(start)
                     stat_ms += (time.monotonic() - t_render) * 1000.0
+                    stat_layout += getattr(self, "_t_layout", 0.0) * 1000.0
+                    stat_paint += getattr(self, "_t_paint", 0.0) * 1000.0
+                    stat_present += getattr(self, "_t_present", 0.0) * 1000.0
                     stat_renders += 1
                 else:
                     core.flush_jobs()
                 stat_frames += 1
                 now = time.monotonic()
                 if now - stat_t0 >= 2.0:
-                    avg = stat_ms / stat_renders if stat_renders else 0.0
+                    n = stat_renders or 1
                     print(f"[vapor] frames={stat_frames} rendered={stat_renders} "
-                          f"avgRender={avg:.1f}ms", flush=True)
+                          f"avgRender={stat_ms / n:.1f}ms layout={stat_layout / n:.1f}ms "
+                          f"paint={stat_paint / n:.1f}ms present={stat_present / n:.1f}ms",
+                          flush=True)
                     stat_t0, stat_frames, stat_renders, stat_ms = now, 0, 0, 0.0
+                    stat_layout = stat_paint = stat_present = 0.0
                 elapsed = time.monotonic() - start
                 if elapsed < frame:
                     time.sleep(frame - elapsed)

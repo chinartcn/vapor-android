@@ -191,11 +191,7 @@ pub extern "C" fn vapor_fb_clear(rgba: u32) -> i32 {
 #[no_mangle]
 pub extern "C" fn vapor_poll_event(out: *mut VaporEvent) -> i32 {
     if out.is_null() { return VAPOR_ERR_ARG; }
-    let mut s = match state::state().lock() {
-        Ok(g) => g,
-        Err(_) => return VAPOR_ERR_STATE,
-    };
-    if let Some(e) = s.events.pop_front() {
+    if let Some(e) = state::pop_event() {
         unsafe { *out = e; }
         VAPOR_OK
     } else {
@@ -205,18 +201,12 @@ pub extern "C" fn vapor_poll_event(out: *mut VaporEvent) -> i32 {
 
 #[no_mangle]
 pub extern "C" fn vapor_event_count() -> i32 {
-    match state::state().lock() {
-        Ok(s) => s.events.len() as i32,
-        Err(_) => 0,
-    }
+    state::event_len()
 }
 
-/// 供 NativeActivity 输入回调把事件推入队列。
+/// 供 NativeActivity 输入回调把事件推入队列（独立锁，不阻塞于渲染）。
 pub fn push_event(e: VaporEvent) {
-    let mut s = state::state().lock().unwrap();
-    if s.events.len() < 256 {
-        s.events.push_back(e);
-    }
+    state::push_event(e);
 }
 
 #[no_mangle]
@@ -443,7 +433,9 @@ pub extern "C" fn Java_com_vapor_RendererActivity_nativeResize(
 #[no_mangle]
 #[allow(non_snake_case)]
 pub extern "C" fn Java_com_vapor_RendererActivity_nativeRender(_env: *mut c_void, _thiz: *mut c_void) {
-    renderer::present();
+    // 上屏已由 Rust 内部渲染线程（renderer::presenter）接管：逻辑线程 present()
+    // 只发布快照，真正的 GL 上传/swap 在渲染线程完成。这里再做一次 present 只会
+    // 重复上传同一帧，故保持空实现（保留 JNI 符号避免 Java 侧改动）。
 }
 
 #[cfg(target_os = "android")]
