@@ -23,12 +23,13 @@ class App:
 
     def __init__(self, root, width=None, height=None, background="#0B0E13",
                  surface=None, fps=60, registry=None, use_native=True,
-                 dirty_rects=False):
+                 dirty_rects=True):
         self.root_component = root
         self.width = width
         self.height = height
         self.background = background
-        # 脏区总开关：默认关闭，行为与旧版完全一致（每帧全帧上传）。
+        # 脏区总开关：默认开启，静止界面不重绘、只上传变化区域。
+        # 个别全屏动画页可显式传 dirty_rects=False 回退旧的全帧路径。
         self.dirty_rects = bool(dirty_rects)
         self.fps = fps
         self.surface = surface
@@ -177,7 +178,9 @@ class App:
                     stat_t0, stat_frames, stat_renders, stat_ms = now, 0, 0, 0.0
                     stat_layout = stat_paint = stat_present = 0.0
                 elapsed = time.monotonic() - start
-                if elapsed < frame:
+                # 只在明显快于目标帧间隔时才 sleep；渲染线程已与 vsync 对齐，
+                # 避免 Python 侧固定 sleep 与 eglSwapInterval 双重等待引入抖动。
+                if elapsed < frame * 0.8:
                     time.sleep(frame - elapsed)
         finally:
             self._running = False
@@ -379,11 +382,21 @@ class App:
                         _warn(f"动画结束回调失败: {exc}")
             else:
                 alive.append(anim)
+        if self.dirty_rects and alive and not ledger.is_full and not ledger.rects():
+            # 安全网：动画帧未登记任何脏区时退回全帧，避免动画期间画面不更新。
+            ledger.mark_full()
         self._animations = alive
 
     def on_tick(self, fn):
         self._tick_hooks.append(fn)
         return fn
+
+    def off_tick(self, fn):
+        """注销逐帧回调；不存在时静默忽略（重复清理安全）。"""
+        try:
+            self._tick_hooks.remove(fn)
+        except ValueError:
+            pass
 
     def on(self, event, fn):
         self._handlers.setdefault(event, []).append(fn)
@@ -396,6 +409,14 @@ def on_tick(fn):
     if app is None:
         raise RuntimeError("on_tick 只能在 App 挂载后使用")
     return app.on_tick(fn)
+
+
+def off_tick(fn):
+    """模块级快捷方式：等价于 app.off_tick。"""
+    app = App.current
+    if app is None:
+        return
+    app.off_tick(fn)
 
 
 def _finish_activity():

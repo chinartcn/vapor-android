@@ -5,7 +5,17 @@ from __future__ import annotations
 import functools
 import inspect
 
-from .renderer import Component, register, _warn
+from .renderer import Component, register, _warn, queue_dirty
+
+
+def _mark_move(node, new_x):
+    """把节点水平移动前后的并集登记为脏区，避免滑动转场留拖影。"""
+    box = getattr(node, "box", None)
+    if box is None or box.w <= 0 or box.h <= 0:
+        return
+    x0 = min(box.x, new_x)
+    x1 = max(box.x + box.w, new_x + box.w)
+    queue_dirty(x0, box.y, x1 - x0, box.h)
 
 __all__ = ["Navigator", "PageStack", "navigate", "go_back"]
 
@@ -243,11 +253,14 @@ class Navigator:
 
             def frame(t):
                 wrapper.props["x"] = (1.0 - t) * width
+                _mark_move(wrapper, wrapper.props["x"])
                 if prev_node is not None:
                     prev_node.props["x"] = -0.35 * width * t
+                    _mark_move(prev_node, prev_node.props["x"])
 
             def done():
                 if prev_node is not None:
+                    _mark_move(prev_node, 0)
                     prev_node.props["x"] = 0
 
             self.app.animate(0.26, frame, on_done=done)
@@ -276,8 +289,10 @@ class Navigator:
 
             def frame(t):
                 wrapper.props["x"] = start + (width - start) * t
+                _mark_move(wrapper, wrapper.props["x"])
                 if under_node is not None:
                     under_node.props["x"] = -0.35 * width * (1.0 - t)
+                    _mark_move(under_node, under_node.props["x"])
 
             self.app.animate(0.22, frame, on_done=finish)
         else:

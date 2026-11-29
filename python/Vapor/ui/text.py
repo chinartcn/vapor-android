@@ -58,9 +58,20 @@ def wrap_text(text, size, max_width) -> list:
 def draw_text(canvas, s, x, y, c, size=16, scale=None):
     """供 Canvas.text 调用：优先自定义渲染器，否则用内置 5x7 点阵。"""
     if _TEXT_RENDERER is not None:
-        # 自定义渲染器范围未知，按全帧兜底，避免漏帧。
-        ledger.mark_full()
-        _TEXT_RENDERER(canvas, s, x, y, c, size)
+        # 渲染器可返回实际墨迹外接框 (dx, dy, dw, dh)（相对 x/y）；
+        # 旧渲染器返回 None 时用文本估算框兜底。两者都远小于整屏 mark_full。
+        try:
+            box = _TEXT_RENDERER(canvas, s, x, y, c, size)
+        except TypeError:
+            box = None
+        if box is not None and len(box) >= 4:
+            dx, dy, dw, dh = box[0], box[1], box[2], box[3]
+            ledger.mark_rect(int(x) + int(dx), int(y) + int(dy),
+                             max(1, int(dw)), max(1, int(dh)))
+        else:
+            w = max(1, int(text_width(str(s), float(size))))
+            h = max(1, int(line_height(float(size))))
+            ledger.mark_rect(int(x), int(y), w, h)
         return
     sc = int(scale) if scale else max(1, int(round(size / 7.0)))
     cx = int(x)

@@ -130,13 +130,28 @@ def _set_a11y(node, **info):
 
 
 def _register_tick(fn):
-    """注册逐帧回调；无 App（纯组件测试）时静默跳过。"""
+    """注册逐帧回调并返回句柄；无 App（纯组件测试）时返回 None。"""
     try:
         from ..ui.app import on_tick
-        on_tick(fn)
-        return True
+        return on_tick(fn)
     except Exception:
-        return False
+        return None
+
+
+def _unregister_tick(handle):
+    """注销逐帧回调；无 App 或已注销时静默忽略。"""
+    try:
+        from ..ui.app import off_tick
+        off_tick(handle)
+    except Exception:
+        pass
+
+
+def _cleanup_tick(state):
+    state["alive"] = False
+    fn = state.pop("tick_fn", None) or state.pop("tick", None)
+    if fn is not None:
+        _unregister_tick(fn)
 
 
 _now = time.monotonic
@@ -309,7 +324,7 @@ class MdSnackbar(Component):
 
         state["tick"] = tick
         core.provide(_STATE_KEY, state)
-        ctx.on_cleanup(lambda: state.update(alive=False))
+        ctx.on_cleanup(lambda: _cleanup_tick(state))
         return {}
 
     @staticmethod
@@ -449,7 +464,7 @@ class MdProgressIndicator(Component):
     def setup(props, ctx):
         state = {"alive": True, "phase": core.ref(0.0), "registered": False}
         core.provide(_STATE_KEY, state)
-        ctx.on_cleanup(lambda: state.update(alive=False))
+        ctx.on_cleanup(lambda: _cleanup_tick(state))
         return {}
 
     @staticmethod
@@ -500,7 +515,8 @@ class MdProgressIndicator(Component):
             phase = state["phase"]
 
             def tick():
-                if not state.get("alive"):
+                # 不可见时彻底不登记脏区，让空闲节流生效。
+                if not state.get("alive") or props.get("visible") is False:
                     return
                 phase.value = (phase.value + 0.02) % 1.0
                 box = root.box
@@ -509,6 +525,7 @@ class MdProgressIndicator(Component):
 
             if not state.get("registered"):
                 state["registered"] = True
+                state["tick_fn"] = tick
                 _register_tick(tick)
 
         root.props["_state"] = state
