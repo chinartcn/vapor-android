@@ -56,7 +56,10 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
             File files = getFilesDir();
             File stamp = new File(files, ".vapor_assets_stamp");
             long apkTime = new File(getPackageCodePath()).lastModified();
-            if (!assetsUpToDate(stamp, apkTime)) {
+            boolean needExtract = !assetsUpToDate(stamp, apkTime);
+            android.util.Log.i("vapor", "启动 build=perf2 pid=" + android.os.Process.myPid()
+                    + " apkTime=" + apkTime + " 解压=" + needExtract);
+            if (needExtract) {
                 long t0 = System.currentTimeMillis();
                 copyAssets("python", new File(files, "python"));
                 // 按当前 ABI 把 PyO3 扩展（Vapor._core/_ui/_sdk）复制到 site-packages，

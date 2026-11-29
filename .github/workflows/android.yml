@@ -145,10 +145,19 @@ jobs:
           name: vapor-apks
           path: build/output/*.apk
           if-no-files-found: warn
+      - name: 以提交号命名 APK（避免 CDN/浏览器缓存旧包）
+        shell: bash
+        run: |
+          mkdir -p build/release
+          for f in build/output/*.apk; do
+            base=$(basename "$f" .apk)
+            cp "$f" "build/release/${base}-${GITHUB_SHA::7}.apk"
+          done
+          ls -l build/release
       - name: 发布 APK 到 Release（公开直链下载）
         uses: softprops/action-gh-release@v2
         with:
           tag_name: android-latest
           name: Vapor Android 最新构建
           prerelease: true
-          files: build/output/*.apk
+          files: build/release/*.apk
