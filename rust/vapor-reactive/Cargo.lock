@@ -125,7 +125,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
+name = "vapor-raster"
+version = "2.0.0"
+dependencies = [
+ "pyo3",
+]
+
+[[package]]
 name = "vapor-reactive"
+version = "2.0.0"
+dependencies = [
+ "pyo3",
+ "vapor-raster",
+ "vapor-signals",
+]
+
+[[package]]
+name = "vapor-signals"
 version = "2.0.0"
 dependencies = [
  "pyo3",

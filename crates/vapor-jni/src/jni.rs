@@ -11,8 +11,8 @@
 //!      C 扩展用 snprintf 拼 JSON，Python 用 json.dumps，两边共用同一套语义。
 //!   4. **线程安全**：JavaVM* 全局注入一次；每次调用自动 GetEnv 或 AttachCurrentThread。
 
-use crate::jni_table::{JNIInvokeTable, JNINativeTable};
-use crate::log;
+use crate::table::{JNIInvokeTable, JNINativeTable};
+use vapor_log as log;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};

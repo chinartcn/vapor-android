@@ -32,6 +32,12 @@ class App:
         self.dirty_rects = bool(dirty_rects)
         self.fps = fps
         self.surface = surface
+        # 内建预设组件（Card / Fab / Chip / Dialog ...）在创建 App 时注册。
+        # 放到这里而不是 ui/__init__，避免 ui 包本体静态依赖 presets。
+        try:
+            from .. import presets as _presets  # noqa: F401
+        except Exception as _exc:  # 预设出问题不应该拖垮整个 UI 框架
+            _warn(f"预设组件加载失败: {_exc}")
         self.renderer = Renderer(registry)
         self.root = None
         self.pointer = PointerRouter(self)

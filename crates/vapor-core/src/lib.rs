@@ -8,12 +8,15 @@ pub mod state;
 pub mod fs;
 pub mod extension;
 pub mod api;
-pub mod log;
 pub mod python;
 pub mod renderer;
 pub mod ui;
-pub mod jni_table;
-pub mod jni;
+
+// 日志与 JNI 已拆成独立 crate；在 crate 根保留同名路径，供内部模块继续以
+// `crate::log` / `jni::*` / `jni_table::*` 引用。
+pub use vapor_jni::jni;
+pub use vapor_jni::table as jni_table;
+pub use vapor_log as log;
 
 use std::ffi::{c_char, c_void, CStr};
 use std::os::raw::c_uint;

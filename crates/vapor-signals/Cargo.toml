@@ -1,0 +1,13 @@
+[package]
+name = "vapor-signals"
+version = "2.0.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Vapor 响应式内核：alien-signals 风格细粒度响应式（PyO3）"
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+pyo3 = { version = "0.30", features = ["abi3-py310"] }

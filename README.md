@@ -15,14 +15,19 @@ vapor/
 ├── include/vapor_abi.h              # 稳定 C ABI 契约（唯一对外接口）
 ├── crates/
 │   ├── vapor-abi/                   # ABI 类型的 Rust 镜像（repr(C) 严格对齐）
+│   ├── vapor-log/                   # 日志：Android logcat / 本机 stderr
+│   ├── vapor-jni/                   # JNI 桥接：函数表镜像 + JSON 调用协议
 │   ├── vapor-core/                  # 核心：帧缓冲/GLES/文件系统/扩展/Python嵌入
+│   ├── vapor-layout/                # 纯 Rust flex 布局内核（无依赖）
+│   ├── vapor-signals/               # PyO3 响应式内核（被 vapor-reactive 依赖）
+│   ├── vapor-raster/                # PyO3 2D 光栅化（被 vapor-reactive 依赖）
 │   ├── vapor-renderer/              # app1 纯渲染器 → libvapor.so
 │   └── vapor-packager/              # app2 纯打包器 → libvapor_packager.so
 │       ├── src/axml.rs              # 二进制 AndroidManifest.xml 改写器
 │       ├── src/sign.rs              # 纯 Rust APK v1 签名
 │       └── src/jni_bridge.rs        # Java ↔ Rust 桥接
-├── rust/                            # 三个 maturin(PyO3) crate：响应式框架
-│   ├── vapor-reactive/              # → Vapor._core  信号图 + 2D 光栅化
+├── rust/                            # 三个 maturin(PyO3) 绑定 crate
+│   ├── vapor-reactive/              # → Vapor._core  组合层（组装 signals + raster）
 │   ├── vapor-ui/                    # → Vapor._ui    SVG path / 矩阵 / 文本度量
 │   └── vapor-sdk/                   # → Vapor._sdk   dlopen C ABI → JNI
 ├── python/rust/                     # 内置 Python 包：import rust.Vapor

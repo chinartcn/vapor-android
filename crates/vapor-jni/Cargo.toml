@@ -1,0 +1,10 @@
+[package]
+name = "vapor-jni"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vapor-abi = { path = "../vapor-abi" }
+vapor-log = { path = "../vapor-log" }
+serde_json.workspace = true

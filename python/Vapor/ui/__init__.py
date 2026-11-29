@@ -105,10 +105,5 @@ is_ref = core.is_ref
 readonly = core.readonly
 
 
-# 内建现代化圆角组件（Card / Fab / Chip / Dialog ...）：导入即注册。
-# 放在模块最后导入，避免循环依赖（presets 反向 import ui）。
-try:  # pragma: no cover - 单纯为了让预设可用
-    from .. import presets as _presets  # noqa: F401,E402
-except Exception as _exc:  # 预设出问题不应该拖垮整个 UI 框架
-    import sys as _sys
-    print(f"[Vapor.ui] 预设组件加载失败: {_exc}", file=_sys.stderr)
+# 内建现代化圆角组件（Card / Fab / Chip / Dialog ...）的注册已移到 App 启动时
+# （见 Vapor/ui/app.py），让 ui 包本体不再静态依赖 presets。

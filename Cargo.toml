@@ -2,6 +2,8 @@
 resolver = "2"
 members = [
     "crates/vapor-abi",
+    "crates/vapor-log",
+    "crates/vapor-jni",
     "crates/vapor-core",
     "crates/vapor-layout",
     "crates/vapor-renderer",
@@ -9,6 +11,8 @@ members = [
 ]
 # PyO3/maturin crate 是独立的包（需要 Python 工具链），不参与 cargo --workspace 构建
 exclude = [
+    "crates/vapor-signals",
+    "crates/vapor-raster",
     "rust/vapor-reactive",
     "rust/vapor-ui",
     "rust/vapor-sdk",

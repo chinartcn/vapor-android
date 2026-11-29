@@ -12,6 +12,8 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py310"] }
+vapor-signals = { path = "../../crates/vapor-signals" }
+vapor-raster = { path = "../../crates/vapor-raster" }
 
 [profile.release]
 lto = true

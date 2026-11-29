@@ -9,10 +9,26 @@ description = "Vapor 内置 Python 包：rust.Vapor（共享内存渲染 API）+
 authors = [{ name = "Vapor Project" }]
 requires-python = ">=3.10"
 
+# 可选子系统分组：同一发行版内按需启用。安装 `vapor-runtime[md3,vos]` 即声明
+# 需要 Material Design 3 组件库与 Vapor OS 外壳。
+[project.optional-dependencies]
+ui = []
+theme = []
+md3 = []
+vos = []
+all = []
+
 [tool.setuptools]
-packages = ["rust", "Vapor", "Vapor.ui", "Vapor.theme", "Vapor.theme._mcu"]
+# 统一用 find，确保 Vapor.md3 / Vapor.vos / Vapor.vos_base 等子包不会漏打包。
+# 旧配置只列了 rust/Vapor/Vapor.ui/Vapor.theme，导致 md3/vos 不进 wheel。
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["rust*", "Vapor*"]
 
 [tool.setuptools.package-data]
 rust = ["*.pyi", "libvapor.so"]
 Vapor = ["*.py"]
+"Vapor.theme" = ["data/*.json"]
 "Vapor.theme._mcu" = ["LICENSE"]

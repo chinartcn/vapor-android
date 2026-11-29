@@ -1,0 +1,13 @@
+[package]
+name = "vapor-raster"
+version = "2.0.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Vapor 高速 2D 光栅化：直接写 RGBA8888 帧缓冲（PyO3）"
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+pyo3 = { version = "0.30", features = ["abi3-py310"] }

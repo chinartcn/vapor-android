@@ -690,12 +690,31 @@ dependencies = [
  "serde",
  "serde_json",
  "vapor-abi",
+ "vapor-jni",
+ "vapor-log",
  "zip",
+]
+
+[[package]]
+name = "vapor-jni"
+version = "1.0.0"
+dependencies = [
+ "serde_json",
+ "vapor-abi",
+ "vapor-log",
 ]
 
 [[package]]
 name = "vapor-layout"
 version = "1.0.0"
+
+[[package]]
+name = "vapor-log"
+version = "1.0.0"
+dependencies = [
+ "log",
+ "vapor-abi",
+]
 
 [[package]]
 name = "vapor-packager"
