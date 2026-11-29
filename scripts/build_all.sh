@@ -126,13 +126,17 @@ HOST_PY="$ROOT/build/host-python/install/bin/python3.15"
 [ -x "$HOST_PY" ] || HOST_PY="$ROOT/build/cpython/arm64/bin/python3.15"
 [ -x "$HOST_PY" ] || { echo "[FATAL] 找不到 3.15 宿主解释器（先运行 scripts/build_cpython.sh）" >&2; exit 1; }
 
-"$HOST_PY" -m compileall -b -q -f "$ARM64_STD" -x 'lib-dynload|__pycache__'
+# 标准库自带 test/ 里含刻意写坏语法的文件，compileall 会对其报错并返回非零；
+# 这些文件不属于运行时必需，忽略其返回码，避免 set -e 中断构建。
+"$HOST_PY" -m compileall -b -q -f "$ARM64_STD" -x 'lib-dynload|__pycache__' || true
 
 ( cd "$ARM64_STD" && \
-  find . -name '*.pyc' ! -path '*lib-dynload*' -print0 | \
+  # zip -@ 从 stdin 按「换行」读文件名，不能与 find -print0 的 NUL 分隔混用。
+  find . -name '*.pyc' ! -path '*lib-dynload*' -print | \
   zip -q -0 -@ "$ASSETS_PY/stdlib/stdlib.zip" )
 
-unzip -l "$ASSETS_PY/stdlib/stdlib.zip" | grep -qE 'os\.pyc' || {
+# 不用 grep -q：它命中后提前退出会让 unzip 收到 SIGPIPE，在 pipefail 下被误判为失败。
+unzip -l "$ASSETS_PY/stdlib/stdlib.zip" | grep -E 'os\.pyc' >/dev/null || {
   echo "[FATAL] stdlib.zip 缺少 os.pyc" >&2; exit 1; }
 echo "[ok] stdlib.zip: $(du -sh "$ASSETS_PY/stdlib/stdlib.zip" | cut -f1)"
 
