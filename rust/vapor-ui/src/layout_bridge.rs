@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use vapor_layout::{Num, Tree, TAG_FRAGMENT, TAG_OTHER, TAG_TEXT};
 use vapor_layout::{ALIGN_CENTER, ALIGN_END, ALIGN_START, ALIGN_STRETCH};
 
+use vapor_font::font::{Font, FontStack};
 use vapor_font::text;
 
 fn truthy(v: &Bound<'_, PyAny>) -> bool {
@@ -244,6 +245,13 @@ struct PyMeasure<'p> {
 impl vapor_layout::Measure for PyMeasure<'_> {
     fn text_width(&self, s: &str, size: f64) -> f64 {
         if let Some(f) = &self.font {
+            // 优先把 Font / FontStack 直接下转成 Rust 对象，避免跨语言回调。
+            if let Ok(font) = f.extract::<PyRef<Font>>() {
+                return font.text_width(s, size);
+            }
+            if let Ok(stack) = f.extract::<PyRef<FontStack>>() {
+                return stack.text_width(s, size);
+            }
             if let Ok(r) = f.call_method1("text_width", (s, size)) {
                 if let Ok(v) = r.extract::<f64>() {
                     return v;
@@ -254,6 +262,12 @@ impl vapor_layout::Measure for PyMeasure<'_> {
     }
     fn line_height(&self, size: f64) -> f64 {
         if let Some(f) = &self.font {
+            if let Ok(font) = f.extract::<PyRef<Font>>() {
+                return font.line_height(size);
+            }
+            if let Ok(stack) = f.extract::<PyRef<FontStack>>() {
+                return stack.line_height(size);
+            }
             if let Ok(r) = f.call_method1("line_height", (size,)) {
                 if let Ok(v) = r.extract::<f64>() {
                     return v;
@@ -264,6 +278,12 @@ impl vapor_layout::Measure for PyMeasure<'_> {
     }
     fn wrap_lines(&self, s: &str, size: f64, max_w: f64) -> usize {
         if let Some(f) = &self.font {
+            if let Ok(font) = f.extract::<PyRef<Font>>() {
+                return font.wrap_text(s, size, max_w).len().max(1);
+            }
+            if let Ok(stack) = f.extract::<PyRef<FontStack>>() {
+                return stack.wrap_text(s, size, max_w).len().max(1);
+            }
             if let Ok(r) = f.call_method1("wrap_text", (s, size, max_w)) {
                 if let Ok(n) = r.len() {
                     return n.max(1);

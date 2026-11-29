@@ -32,6 +32,8 @@ pub struct Node {
     pub fnc: Option<Py<PyAny>>,
     /// effect 的自定义调度器（watch 用它做去重）。
     pub scheduler: Option<Py<PyAny>>,
+    /// 交给自定义调度器的 effect 句柄（复用；scheduler 变更/停止时失效）。
+    pub handle: Option<Py<EffectHandle>>,
     pub version: u64,
     // ---- subs 链表（谁依赖我）----
     pub subs: Id,
@@ -52,6 +54,7 @@ impl Node {
             value: None,
             fnc: None,
             scheduler: None,
+            handle: None,
             version: 0,
             subs: NONE,
             subs_tail: NONE,
@@ -504,7 +507,21 @@ pub fn flush(py: Python<'_>) -> PyResult<()> {
                 // （watch 只回调第一次变化）。
                 Some(s) => {
                     with(|a| a.nodes[id as usize].queued = false);
-                    let handle = Py::new(py, EffectHandle { id })?;
+                    // 复用 effect 句柄，避免每次 flush 都新建一个 Py 对象。
+                    let existing = with(|a| {
+                        a.nodes[id as usize]
+                            .handle
+                            .as_ref()
+                            .map(|h| h.clone_ref(py))
+                    });
+                    let handle = match existing {
+                        Some(h) => h,
+                        None => {
+                            let h = Py::new(py, EffectHandle { id })?;
+                            with(|a| a.nodes[id as usize].handle = Some(h.clone_ref(py)));
+                            h
+                        }
+                    };
                     s.bind(py).call1((handle,))?;
                 }
                 None => {
@@ -676,6 +693,7 @@ impl EffectHandle {
             a.nodes[self.id as usize].paused = true;
             a.nodes[self.id as usize].fnc = None;
             a.nodes[self.id as usize].scheduler = None;
+            a.nodes[self.id as usize].handle = None;
         });
     }
 
@@ -729,6 +747,7 @@ impl ScopeHandle {
                 node.paused = true;
                 node.fnc = None;
                 node.scheduler = None;
+                node.handle = None;
             }
         });
     }

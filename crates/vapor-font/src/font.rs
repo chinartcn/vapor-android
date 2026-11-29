@@ -534,11 +534,11 @@ impl Font {
         Ok(Font { face: Arc::new(face) })
     }
 
-    fn text_width(&self, text: &str, size: f64) -> f64 {
+    pub fn text_width(&self, text: &str, size: f64) -> f64 {
         measure(std::slice::from_ref(&self.face), text, size as f32) as f64
     }
 
-    fn line_height(&self, size: f64) -> f64 {
+    pub fn line_height(&self, size: f64) -> f64 {
         self.face.line_height_size(size as f32) as f64
     }
 
@@ -602,7 +602,7 @@ impl Font {
         })
     }
 
-    fn wrap_text(&self, text: &str, size: f64, max_width: f64) -> Vec<String> {
+    pub fn wrap_text(&self, text: &str, size: f64, max_width: f64) -> Vec<String> {
         wrap(std::slice::from_ref(&self.face), text, size as f32, max_width)
     }
 
@@ -627,11 +627,11 @@ impl FontStack {
         Ok(FontStack { faces })
     }
 
-    fn text_width(&self, text: &str, size: f64) -> f64 {
+    pub fn text_width(&self, text: &str, size: f64) -> f64 {
         measure(&self.faces, text, size as f32) as f64
     }
 
-    fn line_height(&self, size: f64) -> f64 {
+    pub fn line_height(&self, size: f64) -> f64 {
         self.faces[0].line_height_size(size as f32) as f64
     }
 
@@ -694,7 +694,7 @@ impl FontStack {
         })
     }
 
-    fn wrap_text(&self, text: &str, size: f64, max_width: f64) -> Vec<String> {
+    pub fn wrap_text(&self, text: &str, size: f64, max_width: f64) -> Vec<String> {
         wrap(&self.faces, text, size as f32, max_width)
     }
 
