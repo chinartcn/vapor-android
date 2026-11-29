@@ -35,6 +35,8 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
     private native void nativeResize(int w, int h);
     private native void nativeRender();
     private native void nativeShutdown();
+    private native void nativePause();
+    private native void nativeResume(Surface surface);
     private native void nativeTouch(int action, float x, float y,
                                     int pointerId, int pointerCount, float x2, float y2);
     private native boolean nativeKey(int keycode, int action);
@@ -44,6 +46,8 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
     private RenderThread renderThread;
     private Thread initThread;
     private volatile boolean running = false;
+    /** nativeInit 是否已建立过 GL（区分首次启动 / 切回前台）。 */
+    private volatile boolean initialized = false;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -258,11 +262,30 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
         final String appDir = new File(files, "app").getAbsolutePath();
         final String privateDir = files.getAbsolutePath();
 
-        // 不能占用 UI 线程：nativeInit 会执行 main.py，而应用入口通常在
+        if (initialized) {
+            // 切回前台：不重起 initThread、不重跑 main.py，只快速恢复 GL —— 重建
+            // window surface 并复用已有 context/着色器/纹理，随后立即上屏一帧消除黑屏。
+            nativeResize(w, h);
+            running = true;
+            new Thread(() -> {
+                nativeResume(surface);
+                if (running && renderThread == null) {
+                    renderThread = new RenderThread();
+                    renderThread.start();
+                }
+            }, "vapor-resume").start();
+            return;
+        }
+
+        // 首次启动：不能占用 UI 线程：nativeInit 会执行 main.py，而应用入口通常在
         // app.run() 里持续 tick（阻塞循环）。同步调用会让 UI 线程永远不返回，
         // Surface 首帧无法提交，表现为一直停在 Splash / 黑屏。
         running = true;
         initThread = new Thread(() -> {
+            // nativeInit 会阻塞到 main.py 结束（app.run() 无限循环时永不返回），
+            // 无法等它返回再置位；GL 在 nativeInit 开头即建立，这里先乐观置位，
+            // 之后切回前台走 resume 快速路径。
+            initialized = true;
             nativeInit(surface, w, h, density, appDir, privateDir);
             // main.py 正常返回（有限帧脚本）时，由 Java 渲染线程继续上屏；
             // 若 main.py 自己 app.run()，则它已接管帧循环，这里不会执行。
@@ -290,11 +313,22 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
             }
             renderThread = null;
         }
-        // Python 还在 app.run() 时 nativeInit 尚未返回，此时销毁 GL 会和
-        // Python 侧 present 竞争；交给进程退出回收，避免崩溃。
+        if (initialized) {
+            // 只暂停上屏（join 渲染线程后让出 surface），保留 GL/Python 资源，
+            // 切回前台走 nativeResume 快速恢复；真正的销毁统一放到 onDestroy。
+            nativePause();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        running = false;
+        // 只在 Python 主线程已退出时做完整销毁；app.run() 仍在跑时强制 shutdown
+        // 会与 Python 侧竞争，交给进程退出回收，避免退出崩溃。
         if (initThread == null || !initThread.isAlive()) {
             nativeShutdown();
         }
+        super.onDestroy();
     }
 
     /** 渲染线程：约 60fps 驱动 Rust 把帧缓冲上屏。 */

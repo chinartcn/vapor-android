@@ -113,6 +113,8 @@ mod gles {
 
     pub struct GlState {
         pub display: EGLDisplay,
+        /// 选定的 EGLConfig；resume 重建 window surface 时复用，避免重跑 eglChooseConfig。
+        pub config: EGLDisplay,
         pub surface: EGLSurface,
         pub context: EGLContext,
         pub window: *mut c_void,
@@ -191,6 +193,7 @@ mod gles {
     impl GlState {
         pub fn new(
             display: EGLDisplay,
+            config: EGLDisplay,
             surface: EGLSurface,
             context: EGLContext,
             window: *mut c_void,
@@ -288,7 +291,7 @@ mod gles {
                 eglMakeCurrent(display, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
 
                 Ok(GlState {
-                    display, surface, context, window, es2: use_es2,
+                    display, config, surface, context, window, es2: use_es2,
                     texture: tex, program: prog, vbo, tex_w: 0, tex_h: 0,
                 })
             }
@@ -450,7 +453,7 @@ pub fn init_from_window(window: *mut std::ffi::c_void) {
             "EGL 就绪 d={:p} surf={:p} ctx={:p} es={}x{} gles={}",
             d, surf, ctx, maj, min, if es2 { 2 } else { 3 }
         ));
-        match GlState::new(d, surf, ctx, window, es2) {
+        match GlState::new(d, cfg, surf, ctx, window, es2) {
             Ok(gl) => {
                 GL_STATE.lock().unwrap().replace(gl);
                 // 启动独立渲染线程，接管纹理上传与 eglSwapBuffers。
@@ -488,6 +491,71 @@ pub fn destroy() {
             }
             log_msg(LOG_INFO, "EGL/GL 资源已释放");
         }
+    }
+}
+
+/// 暂停：只停 presenter 发布，保留 EGL display/context 与已编译 shader/VBO/纹理。
+/// 切后台调用 —— 让出 surface，但不销毁昂贵的 GL 资源。
+pub fn pause() {
+    #[cfg(target_os = "android")]
+    {
+        presenter::stop();
+    }
+}
+
+/// 恢复：用新的 ANativeWindow 重建 window surface，复用已有 context/program/texture。
+/// 切前台调用 —— 只重建必要的 window surface，跳过 shader 编译，再立即全量上屏一帧。
+pub fn resume(window: *mut std::ffi::c_void) {
+    #[cfg(target_os = "android")]
+    {
+        use gles::*;
+        let mut guard = match GL_STATE.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        if guard.is_none() {
+            // 从未成功初始化过：退回完整初始化路径。
+            drop(guard);
+            init_from_window(window);
+            return;
+        }
+        let mut failed = false;
+        {
+            let gl = guard.as_mut().unwrap();
+            unsafe {
+                // 旧 window surface 已随切后台失效：先解绑并销毁，再用同一 display/config
+                // 建新 surface。context/program/texture/vbo 全部复用。
+                eglMakeCurrent(gl.display, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+                if !gl.surface.is_null() {
+                    eglDestroySurface(gl.display, gl.surface);
+                    gl.surface = std::ptr::null_mut();
+                }
+                let surf = eglCreateWindowSurface(gl.display, gl.config, window, std::ptr::null());
+                if surf.is_null() {
+                    log_msg(LOG_INFO, &format!("resume: eglCreateWindowSurface 失败 err=0x{:x}", eglGetError()));
+                    failed = true;
+                } else {
+                    gl.surface = surf;
+                    gl.window = window;
+                    eglMakeCurrent(gl.display, surf, surf, gl.context);
+                    log_msg(LOG_INFO, "resume: window surface 已重建，复用 context/程序/纹理");
+                }
+            }
+        }
+        if failed {
+            // 个别机型重建失败：退回完整重建（destroy + init）。
+            drop(guard);
+            init_from_window(window);
+            return;
+        }
+        drop(guard);
+        presenter::start();
+        // 立即全量上屏一帧，尽量消除切回瞬间的黑屏。
+        present_regions(None);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = window;
     }
 }
 

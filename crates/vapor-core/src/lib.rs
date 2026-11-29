@@ -136,6 +136,20 @@ pub extern "C" fn vapor_shutdown() -> i32 {
     VAPOR_OK
 }
 
+/// 暂停上屏：切后台时让出 surface，但保留 GL/Python 资源。
+#[no_mangle]
+pub extern "C" fn vapor_pause() {
+    renderer::pause();
+}
+
+/// 用新的 ANativeWindow 快速恢复上屏（重建 window surface，复用 context/纹理）。
+#[no_mangle]
+pub extern "C" fn vapor_resume(window: *mut c_void) {
+    if !window.is_null() {
+        renderer::resume(window);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 共享内存帧缓冲
 // ---------------------------------------------------------------------------
@@ -467,6 +481,26 @@ pub extern "C" fn Java_com_vapor_RendererActivity_nativeShutdown(_env: *mut c_vo
     vapor_shutdown();
 }
 
+/// 切后台：只暂停上屏，保留 GL/Python 资源。
+#[cfg(target_os = "android")]
+#[no_mangle]
+#[allow(non_snake_case)]
+pub extern "C" fn Java_com_vapor_RendererActivity_nativePause(_env: *mut c_void, _thiz: *mut c_void) {
+    renderer::pause();
+}
+
+/// 切回前台：用新的 Surface 快速恢复 GL（重建 window surface，复用 context/纹理）。
+#[cfg(target_os = "android")]
+#[no_mangle]
+#[allow(non_snake_case)]
+pub extern "C" fn Java_com_vapor_RendererActivity_nativeResume(
+    env: *mut c_void, _thiz: *mut c_void, surface: *mut c_void) {
+    let window = unsafe { android_native_window_from_surface(env, surface) };
+    if !window.is_null() {
+        renderer::resume(window);
+    }
+}
+
 /// Activity 的 JNI 句柄（nativeInit 时注册），供 Python 侧 requestPermissions 等使用。
 #[cfg(target_os = "android")]
 static ACTIVITY_HANDLE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
@@ -629,6 +663,13 @@ pub extern "C" fn Java_com_vapor_RendererActivity_nativeRender(_env: *mut c_void
 #[cfg(not(target_os = "android"))]
 #[allow(non_snake_case)]
 pub extern "C" fn Java_com_vapor_RendererActivity_nativeShutdown(_env: *mut c_void, _thiz: *mut c_void) {}
+#[cfg(not(target_os = "android"))]
+#[allow(non_snake_case)]
+pub extern "C" fn Java_com_vapor_RendererActivity_nativePause(_env: *mut c_void, _thiz: *mut c_void) {}
+#[cfg(not(target_os = "android"))]
+#[allow(non_snake_case)]
+pub extern "C" fn Java_com_vapor_RendererActivity_nativeResume(
+    _env: *mut c_void, _thiz: *mut c_void, _surface: *mut c_void) {}
 
 // 看门狗 / 崩溃上报模块已拆分到 vapor-state（`vapor_state::watchdog`）。
 
