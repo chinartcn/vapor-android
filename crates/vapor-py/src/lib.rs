@@ -325,6 +325,12 @@ pub fn py_init(app_dir: *const c_char) -> i32 {
         }
     }
 
+    // 先标记 ready：py_eval_str 内部会检查 PY_READY，否则直接返回 VAPOR_ERR_STATE。
+    PY_READY.store(true, Ordering::Release);
+    if let Ok(mut s) = vapor_state::state().lock() {
+        s.python_ready = true;
+    }
+
     // 启动性能 C：arm32 的 libpython 已把 Vapor 启动链冻结（build_cpython.sh）。
     // 冻结的「包」条目由 FrozenImporter 提供字节码，但其 __path__ 默认由
     // sys._stdlib_dir 推导，在嵌入式环境不可靠（会导致 `import Vapor.ui` 失败）。
@@ -362,11 +368,6 @@ pub fn py_init(app_dir: *const c_char) -> i32 {
             vapor_log::LOG_INFO,
             &format!("frozen Vapor preload rc={rc}"),
         );
-    }
-
-    PY_READY.store(true, Ordering::Release);
-    if let Ok(mut s) = vapor_state::state().lock() {
-        s.python_ready = true;
     }
 
     // 协议约定：启动后自动执行逻辑包入口 <app_dir>/main.py。
