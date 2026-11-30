@@ -79,11 +79,23 @@ copy_libpython() {
   fi
   echo "[ok] $arch libpython <- $found"
 }
+STATIC_PY="${VAPOR_STATIC_PYTHON:-0}"
 copy_libpython arm64 "$BUILD/jniLibs/renderer/arm64-v8a" \
   "$BUILD/cpython/arm64/lib" "$BUILD/cpython/arm64/prefix/lib" "$ROOT/lib/arm64-v8a"
-copy_libpython arm32 "$BUILD/jniLibs/renderer/armeabi-v7a" \
-  "$BUILD/cpython/arm32/lib" "$BUILD/cpython/arm32" "$ROOT/lib/armeabi-v7a"
-cp -r "$BUILD/jniLibs/renderer/." "$BUILD/jniLibs/packager/"
+if [ "$STATIC_PY" = "1" ]; then
+  # D：arm32 的 libpython 已由 vapor-renderer/build.rs 静态链入 libvapor.so（无独立 .so）。
+  # 打包器仍走 dlopen，需要独立的 arm32 libpython.so，单独注入。
+  echo "[static] arm32 libpython 静态链入 libvapor.so，跳过渲染器注入"
+  # 清掉上一轮（非静态构建）遗留的独立 libpython.so，避免被打进渲染器 APK。
+  rm -f "$BUILD/jniLibs/renderer/armeabi-v7a"/libpython*.so*
+  cp -r "$BUILD/jniLibs/renderer/." "$BUILD/jniLibs/packager/"
+  copy_libpython arm32 "$BUILD/jniLibs/packager/armeabi-v7a" \
+    "$BUILD/cpython/arm32/lib" "$BUILD/cpython/arm32" "$ROOT/lib/armeabi-v7a"
+else
+  copy_libpython arm32 "$BUILD/jniLibs/renderer/armeabi-v7a" \
+    "$BUILD/cpython/arm32/lib" "$BUILD/cpython/arm32" "$ROOT/lib/armeabi-v7a"
+  cp -r "$BUILD/jniLibs/renderer/." "$BUILD/jniLibs/packager/"
+fi
 
 echo "========== [5/7] 把 rust.Vapor 内置 Python 包 + 逻辑示例放进 assets =========="
 # --no-build-isolation 依赖宿主已安装 setuptools/wheel；缺失时自动补装，
@@ -184,6 +196,29 @@ for arch in arm64 arm32; do
     python3 scripts/install_to_cpython.py --home "build/cpython/$arch" --abi "$arch" || true
   fi
 done
+
+# D：静态模式下 arm32 没有独立 libpython.so，所有 arm32 扩展（CPython 自带 lib-dynload
+# 与 PyO3 扩展）原本 DT_NEEDED 指向 libpython3.15.so，需改写为 libvapor.so（其导出了 Py*）。
+if [ "${VAPOR_STATIC_PYTHON:-0}" = "1" ]; then
+  echo "---------- [static] 改写 arm32 扩展 DT_NEEDED: libpython3.15.so -> libvapor.so ----------"
+  if ! command -v patchelf >/dev/null 2>&1; then
+    echo "[info] 安装 patchelf（静态模式改写 DT_NEEDED 需要）"
+    python3 -m pip install -q patchelf || { echo "[FATAL] 需要 patchelf" >&2; exit 1; }
+  fi
+  rewrite_needed() {
+    local d="$1" n=0 f
+    [ -d "$d" ] || return 0
+    while IFS= read -r f; do
+      if patchelf --print-needed "$f" 2>/dev/null | grep -qx "libpython3.15.so"; then
+        patchelf --replace-needed libpython3.15.so libvapor.so "$f"
+        n=$((n + 1))
+      fi
+    done < <(find "$d" -type f -name '*.so')
+    echo "[static] $(basename "$d"): 改写 $n 个 .so"
+  }
+  rewrite_needed "$ASSETS_PY/stdlib/lib-dynload_arm32"
+  rewrite_needed "$ASSETS_PY/pyext/armeabi-v7a"
+fi
 
 echo "========== [7/7] 组装两个 APK（aapt2 + javac + d8 + aapt + apksigner） =========="
 ./scripts/assemble_apk.sh renderer
