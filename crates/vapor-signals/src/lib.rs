@@ -13,6 +13,18 @@ use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+
+/// 回收节点时取出的 Python 强引用，必须在 `with()` 之外 drop，
+/// 否则最后一个引用归零会触发 Signal::drop 重入 borrow_mut 而 panic。
+/// 字段只用于延迟析构，不在别处读取。
+#[allow(dead_code)]
+struct Held {
+    value: Option<Py<PyAny>>,
+    fnc: Option<Py<PyAny>>,
+    scheduler: Option<Py<PyAny>>,
+    handle: Option<Py<EffectHandle>>,
+}
 use std::collections::VecDeque;
 
 pub type Id = u32;
@@ -35,6 +47,8 @@ pub struct Node {
     pub scheduler: Option<Py<PyAny>>,
     /// 交给自定义调度器的 effect 句柄（复用；scheduler 变更/停止时失效）。
     pub handle: Option<Py<EffectHandle>>,
+    /// 与原始句柄共享的存活哨兵：回收时置 NONE，使调度器持有的包装句柄同步失效。
+    pub tok: Option<Arc<AtomicU32>>,
     pub version: u64,
     // ---- subs 链表（谁依赖我）----
     pub subs: Id,
@@ -56,6 +70,7 @@ impl Node {
             fnc: None,
             scheduler: None,
             handle: None,
+            tok: None,
             version: 0,
             subs: NONE,
             subs_tail: NONE,
@@ -146,10 +161,12 @@ impl Arena {
 
     /// 释放节点持有的 Python 强引用并归还 id 供复用。
     /// 调用前必须已断开其依赖与订阅，避免悬空 link；同时把它从所属 scope 摘除。
-    pub fn recycle_node(&mut self, id: Id) {
+    pub(crate) fn recycle_node(&mut self, id: Id) -> Held {
         if (id as usize) >= self.nodes.len() {
-            return;
+            return Held { value: None, fnc: None, scheduler: None, handle: None };
         }
+        // 防止已回收 id 残留在执行队列中，下一帧被误执行（或复用后打到新节点）。
+        self.pending.retain(|&x| x != id);
         let flags = self.nodes[id as usize].flags;
         let scope = self.nodes[id as usize].scope;
         self.clear_deps(id);
@@ -160,10 +177,16 @@ impl Arena {
             }
         }
         let n = &mut self.nodes[id as usize];
-        n.value = None;
-        n.fnc = None;
-        n.scheduler = None;
-        n.handle = None;
+        // 只取出不就地 drop：调用方退出 with() 后再释放，避免 RefCell 重入 panic。
+        let held = Held {
+            value: n.value.take(),
+            fnc: n.fnc.take(),
+            scheduler: n.scheduler.take(),
+            handle: n.handle.take(),
+        };
+        if let Some(tok) = n.tok.take() {
+            tok.store(NONE, Ordering::Relaxed);
+        }
         n.queued = false;
         n.paused = false;
         n.flags = 0;
@@ -176,6 +199,7 @@ impl Arena {
             self.computed_count -= 1;
         }
         self.free.push(id);
+        held
     }
 
     fn alloc_link(&mut self) -> Id {
@@ -552,7 +576,9 @@ pub fn flush(py: Python<'_>) -> PyResult<()> {
                     let handle = match existing {
                         Some(h) => h,
                         None => {
-                            let h = Py::new(py, EffectHandle { id: AtomicU32::new(id), owns: false })?;
+                            let tok = with(|a| a.nodes[id as usize].tok.clone())
+                                .unwrap_or_else(|| Arc::new(AtomicU32::new(id)));
+                            let h = Py::new(py, EffectHandle { id: tok, owns: false })?;
                             with(|a| a.nodes[id as usize].handle = Some(h.clone_ref(py)));
                             h
                         }
@@ -653,7 +679,9 @@ impl Signal {
 
 impl Drop for Signal {
     fn drop(&mut self) {
-        with(|a| a.recycle_node(self.id));
+        // 在 with 外释放持有的 Python 值，避免重入 borrow_mut。
+        let held = with(|a| a.recycle_node(self.id));
+        drop(held);
     }
 }
 
@@ -701,14 +729,16 @@ impl Computed {
 
 impl Drop for Computed {
     fn drop(&mut self) {
-        with(|a| a.recycle_node(self.id));
+        let held = with(|a| a.recycle_node(self.id));
+        drop(held);
     }
 }
 
 #[pyclass(module = "Vapor._core", name = "Effect")]
 pub struct EffectHandle {
     /// 节点 id；NONE 表示已停止/回收（幂等哨兵，避免二次归还）。
-    pub id: AtomicU32,
+    /// 与节点里的 `tok` 共享，回收时调度器持有的包装句柄会同步失效。
+    pub id: Arc<AtomicU32>,
     /// 是否拥有该节点：仅 effect()/EffectHandle::new 返回的句柄拥有；
     /// run_effect 内部缓存给调度器的包装句柄不拥有，Drop 时不能回收节点。
     pub owns: bool,
@@ -734,7 +764,8 @@ impl Drop for EffectHandle {
             return;
         }
         if let Some(id) = self.take_id() {
-            with(|a| a.recycle_node(id));
+            let held = with(|a| a.recycle_node(id));
+            drop(held);
         }
     }
 }
@@ -752,8 +783,10 @@ impl EffectHandle {
             a.attach_to_scope(id);
             id
         });
+        let tok = Arc::new(AtomicU32::new(id));
+        with(|a| a.nodes[id as usize].tok = Some(tok.clone()));
         run_effect(py, id)?;
-        Ok(EffectHandle { id: AtomicU32::new(id), owns: true })
+        Ok(EffectHandle { id: tok, owns: true })
     }
 
     /// 立即重跑一次（会重新收集依赖）。
@@ -771,7 +804,8 @@ impl EffectHandle {
             return;
         }
         if let Some(id) = self.take_id() {
-            with(|a| a.recycle_node(id));
+            let held = with(|a| a.recycle_node(id));
+            drop(held);
         }
     }
 
@@ -837,24 +871,34 @@ impl ScopeHandle {
     /// 停止作用域内的全部 effect（组件卸载 / 页面出栈时调用）。
     /// 仅断依赖并清空函数体；节点本身由对应 EffectHandle 的 Drop 回收。
     fn stop(&self) {
-        with(|a| {
+        let held: Vec<Py<PyAny>> = with(|a| {
+            let mut held = Vec::new();
             if (self.id as usize) >= a.scopes.len() {
-                return;
+                return held;
             }
             let ids: Vec<Id> = std::mem::take(&mut a.scopes[self.id as usize]);
             for id in ids {
                 if (id as usize) >= a.nodes.len() {
                     continue;
                 }
+                // 防止已排队的 effect 在下一帧被误执行。
+                a.pending.retain(|&x| x != id);
                 a.clear_deps(id);
                 let node = &mut a.nodes[id as usize];
                 node.queued = false;
                 node.paused = true;
-                node.fnc = None;
-                node.scheduler = None;
-                node.handle = None;
+                if let Some(v) = node.fnc.take() {
+                    held.push(v);
+                }
+                if let Some(v) = node.scheduler.take() {
+                    held.push(v);
+                }
+                // 包装句柄 Drop 只置哨兵，不访问 arena，可在借用内释放。
+                node.handle.take();
             }
+            held
         });
+        drop(held);
     }
 
     #[getter]
@@ -968,11 +1012,32 @@ mod recycle_tests {
             a.scopes.push(vec![id]);
             a.nodes[id as usize].scope = scope_id;
 
-            a.recycle_node(id);
+            a.pending.push_back(id);
+            a.nodes[id as usize].queued = true;
+
+            let held = a.recycle_node(id);
+            drop(held);
 
             assert!(a.free.contains(&id));
+            assert!(!a.pending.contains(&id), "回收后 pending 不应残留该 id");
             assert_eq!(a.effect_count, 0);
             assert!(a.scopes[scope_id as usize].is_empty());
+            assert_eq!(a.alloc_node(F_SIGNAL), id);
+        });
+    }
+
+    #[test]
+    fn recycle_clears_stale_pending_before_reuse() {
+        with(|a| {
+            let id = a.alloc_node(F_EFFECT);
+            a.pending.push_back(id);
+            a.pending.push_back(id);
+            a.nodes[id as usize].queued = true;
+
+            let held = a.recycle_node(id);
+            drop(held);
+
+            assert!(a.pending.is_empty(), "重复入队也应全部清除");
             assert_eq!(a.alloc_node(F_SIGNAL), id);
         });
     }
