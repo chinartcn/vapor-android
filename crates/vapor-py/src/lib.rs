@@ -326,32 +326,36 @@ pub fn py_init(app_dir: *const c_char) -> i32 {
     }
 
     // 启动性能 C：arm32 的 libpython 已把 Vapor 启动链冻结（build_cpython.sh）。
-    // CPython 冻结的「包」条目要拿到真实 __path__，需在 import 时把 sys._stdlib_dir
-    // 指向包含 Vapor 目录的 site-packages（与 CPython 自带 __phello__ 测试包同款机制，
-    // 见 Lib/importlib/_bootstrap.py::_resolve_filename）。冻结的 __init__/core/template/
-    // ui.app 由 FrozenImporter 直接提供字节码；未冻结子模块、.so、依赖 __file__ 的模块
-    // （如 theme/tokens.py）仍经 __path__ 从磁盘加载。arm64 无冻结项，自动跳过。
+    // 冻结的「包」条目由 FrozenImporter 提供字节码，但其 __path__ 默认由
+    // sys._stdlib_dir 推导，在嵌入式环境不可靠（会导致 `import Vapor.ui` 失败）。
+    // 这里在预加载时扫描 sys.path 找到真实的 Vapor 目录，直接改写冻结包 __path__：
+    //   * __init__/core/template/ui.app 仍走冻结字节码（origin=frozen）；
+    //   * 未冻结子模块 / .so / 依赖 __file__ 的模块经真实 __path__ 从磁盘加载。
+    // arm64 无冻结项，find_frozen 返回 None，自动跳过。
     if !builtin.is_empty() {
-        let site_packages = format!("{builtin}/site-packages");
         let code = format!(
-            "import sys\n\
+            "import sys, os\n\
              try:\n\
              \x20   import _imp\n\
              \x20   _frozen = _imp.find_frozen('Vapor') is not None\n\
              except Exception:\n\
              \x20   _frozen = False\n\
              if _frozen:\n\
-             \x20   _sd = getattr(sys, '_stdlib_dir', None)\n\
-             \x20   sys._stdlib_dir = {sp:?}\n\
              \x20   try:\n\
+             \x20       _base = None\n\
+             \x20       for _p in list(sys.path):\n\
+             \x20           if _p and os.path.isfile(os.path.join(_p, 'Vapor', '__init__.py')):\n\
+             \x20               _base = os.path.join(_p, 'Vapor'); break\n\
+             \x20       if _base is None:\n\
+             \x20           _base = {sp:?} + '/Vapor'\n\
              \x20       import Vapor\n\
+             \x20       Vapor.__path__ = [_base]\n\
              \x20       import Vapor.ui\n\
-             \x20       print('[vapor] frozen Vapor preloaded')\n\
+             \x20       print('[vapor] frozen preloaded origin=%s path=%s' % (\n\
+             \x20           getattr(getattr(Vapor, '__spec__', None), 'origin', '?'), Vapor.__path__))\n\
              \x20   except Exception:\n\
-             \x20       import traceback; traceback.print_exc()\n\
-             \x20   finally:\n\
-             \x20       sys._stdlib_dir = _sd\n",
-            sp = site_packages
+             \x20       import traceback; traceback.print_exc()\n",
+            sp = format!("{builtin}/site-packages")
         );
         let rc = py_eval_str(&code);
         vapor_log::log_msg(
