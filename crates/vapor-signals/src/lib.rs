@@ -12,6 +12,7 @@
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::collections::VecDeque;
 
 pub type Id = u32;
@@ -141,6 +142,40 @@ impl Arena {
         };
         self.nodes[id as usize] = Node::new(flags);
         id
+    }
+
+    /// 释放节点持有的 Python 强引用并归还 id 供复用。
+    /// 调用前必须已断开其依赖与订阅，避免悬空 link；同时把它从所属 scope 摘除。
+    pub fn recycle_node(&mut self, id: Id) {
+        if (id as usize) >= self.nodes.len() {
+            return;
+        }
+        let flags = self.nodes[id as usize].flags;
+        let scope = self.nodes[id as usize].scope;
+        self.clear_deps(id);
+        self.clear_subs(id);
+        if scope != NONE && (scope as usize) < self.scopes.len() {
+            if let Some(pos) = self.scopes[scope as usize].iter().position(|&x| x == id) {
+                self.scopes[scope as usize].swap_remove(pos);
+            }
+        }
+        let n = &mut self.nodes[id as usize];
+        n.value = None;
+        n.fnc = None;
+        n.scheduler = None;
+        n.handle = None;
+        n.queued = false;
+        n.paused = false;
+        n.flags = 0;
+        n.scope = NONE;
+        n.version = n.version.wrapping_add(1);
+        if flags & F_EFFECT != 0 && self.effect_count > 0 {
+            self.effect_count -= 1;
+        }
+        if flags & F_COMPUTED != 0 && self.computed_count > 0 {
+            self.computed_count -= 1;
+        }
+        self.free.push(id);
     }
 
     fn alloc_link(&mut self) -> Id {
@@ -517,7 +552,7 @@ pub fn flush(py: Python<'_>) -> PyResult<()> {
                     let handle = match existing {
                         Some(h) => h,
                         None => {
-                            let h = Py::new(py, EffectHandle { id })?;
+                            let h = Py::new(py, EffectHandle { id: AtomicU32::new(id), owns: false })?;
                             with(|a| a.nodes[id as usize].handle = Some(h.clone_ref(py)));
                             h
                         }
@@ -616,6 +651,12 @@ impl Signal {
     }
 }
 
+impl Drop for Signal {
+    fn drop(&mut self) {
+        with(|a| a.recycle_node(self.id));
+    }
+}
+
 #[pyclass(module = "Vapor._core", name = "Computed")]
 pub struct Computed {
     pub id: Id,
@@ -658,9 +699,44 @@ impl Computed {
     }
 }
 
+impl Drop for Computed {
+    fn drop(&mut self) {
+        with(|a| a.recycle_node(self.id));
+    }
+}
+
 #[pyclass(module = "Vapor._core", name = "Effect")]
 pub struct EffectHandle {
-    pub id: Id,
+    /// 节点 id；NONE 表示已停止/回收（幂等哨兵，避免二次归还）。
+    pub id: AtomicU32,
+    /// 是否拥有该节点：仅 effect()/EffectHandle::new 返回的句柄拥有；
+    /// run_effect 内部缓存给调度器的包装句柄不拥有，Drop 时不能回收节点。
+    pub owns: bool,
+}
+
+impl EffectHandle {
+    fn cur_id(&self) -> Option<Id> {
+        let v = self.id.load(Ordering::Relaxed);
+        if v == NONE { None } else { Some(v) }
+    }
+
+    fn take_id(&self) -> Option<Id> {
+        let v = self.id.swap(NONE, Ordering::Relaxed);
+        if v == NONE { None } else { Some(v) }
+    }
+}
+
+impl Drop for EffectHandle {
+    fn drop(&mut self) {
+        if !self.owns {
+            // 缓存包装句柄：只解绑，不回收别人的节点。
+            self.id.store(NONE, Ordering::Relaxed);
+            return;
+        }
+        if let Some(id) = self.take_id() {
+            with(|a| a.recycle_node(id));
+        }
+    }
 }
 
 #[pymethods]
@@ -677,52 +753,70 @@ impl EffectHandle {
             id
         });
         run_effect(py, id)?;
-        Ok(EffectHandle { id })
+        Ok(EffectHandle { id: AtomicU32::new(id), owns: true })
     }
 
     /// 立即重跑一次（会重新收集依赖）。
     fn run(&self, py: Python<'_>) -> PyResult<()> {
-        run_effect(py, self.id)
+        let id = self
+            .cur_id()
+            .ok_or_else(|| PyRuntimeError::new_err("effect 已停止，无法运行"))?;
+        run_effect(py, id)
     }
 
-    /// 永久停止：断开依赖，之后不会再被触发。
+    /// 永久停止：释放节点与所持 Python 值，之后不会再被触发。
     fn stop(&self) {
-        with(|a| {
-            a.clear_deps(self.id);
-            a.nodes[self.id as usize].queued = false;
-            a.nodes[self.id as usize].paused = true;
-            a.nodes[self.id as usize].fnc = None;
-            a.nodes[self.id as usize].scheduler = None;
-            a.nodes[self.id as usize].handle = None;
-        });
+        if !self.owns {
+            // 缓存包装句柄不拥有节点，停止请使用原始句柄。
+            return;
+        }
+        if let Some(id) = self.take_id() {
+            with(|a| a.recycle_node(id));
+        }
     }
 
     /// 暂停：断开依赖但保留函数体，resume 后重新追踪。
     fn pause(&self) {
-        with(|a| {
-            a.clear_deps(self.id);
-            a.nodes[self.id as usize].queued = false;
-            a.nodes[self.id as usize].paused = true;
-        });
+        if let Some(id) = self.cur_id() {
+            with(|a| {
+                a.clear_deps(id);
+                let node = &mut a.nodes[id as usize];
+                node.queued = false;
+                node.paused = true;
+            });
+        }
     }
 
     fn resume(&self, py: Python<'_>) -> PyResult<()> {
-        with(|a| a.nodes[self.id as usize].paused = false);
-        run_effect(py, self.id)
+        let id = self
+            .cur_id()
+            .ok_or_else(|| PyRuntimeError::new_err("effect 已停止，无法恢复"))?;
+        with(|a| a.nodes[id as usize].paused = false);
+        run_effect(py, id)
     }
 
     #[getter]
     fn paused(&self) -> bool {
-        with(|a| a.nodes[self.id as usize].paused)
+        match self.cur_id() {
+            Some(id) => with(|a| a.nodes[id as usize].paused),
+            None => false,
+        }
     }
 
     #[getter]
     fn id(&self) -> u32 {
-        self.id
+        self.id.load(Ordering::Relaxed)
     }
 
     fn __repr__(&self) -> String {
-        format!("Effect(id={}, paused={})", self.id, with(|a| a.nodes[self.id as usize].paused))
+        match self.cur_id() {
+            Some(id) => format!(
+                "Effect(id={}, paused={})",
+                id,
+                with(|a| a.nodes[id as usize].paused)
+            ),
+            None => "Effect(id=<stopped>)".to_string(),
+        }
     }
 }
 
@@ -731,9 +825,17 @@ pub struct ScopeHandle {
     pub id: Id,
 }
 
+impl Drop for ScopeHandle {
+    fn drop(&mut self) {
+        // 未显式 stop 的作用域在句柄回收时也要停止其内 effect，避免泄漏。
+        ScopeHandle::stop(self);
+    }
+}
+
 #[pymethods]
 impl ScopeHandle {
     /// 停止作用域内的全部 effect（组件卸载 / 页面出栈时调用）。
+    /// 仅断依赖并清空函数体；节点本身由对应 EffectHandle 的 Drop 回收。
     fn stop(&self) {
         with(|a| {
             if (self.id as usize) >= a.scopes.len() {
@@ -741,6 +843,9 @@ impl ScopeHandle {
             }
             let ids: Vec<Id> = std::mem::take(&mut a.scopes[self.id as usize]);
             for id in ids {
+                if (id as usize) >= a.nodes.len() {
+                    continue;
+                }
                 a.clear_deps(id);
                 let node = &mut a.nodes[id as usize];
                 node.queued = false;
@@ -846,4 +951,29 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run_flush, m)?)?;
     m.add_function(wrap_pyfunction!(stats, m)?)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod recycle_tests {
+    use super::*;
+
+    #[test]
+    fn recycle_reuses_id_and_decrements_counts() {
+        with(|a| {
+            a.effect_count = 0;
+            a.computed_count = 0;
+            let id = a.alloc_node(F_EFFECT);
+            a.effect_count += 1;
+            let scope_id = a.scopes.len() as Id;
+            a.scopes.push(vec![id]);
+            a.nodes[id as usize].scope = scope_id;
+
+            a.recycle_node(id);
+
+            assert!(a.free.contains(&id));
+            assert_eq!(a.effect_count, 0);
+            assert!(a.scopes[scope_id as usize].is_empty());
+            assert_eq!(a.alloc_node(F_SIGNAL), id);
+        });
+    }
 }

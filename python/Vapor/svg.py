@@ -263,13 +263,13 @@ class SvgDoc:
                 fill_px = _pack(fill_rgb, shape_alpha)
                 for closed, pts in polys:
                     if len(pts) >= 3:
-                        canvas.polygon([(px, py) for px, py in pts], fill_px)
+                        canvas.polygon(pts, fill_px)
             if stroke_rgb is not None and shape.stroke_width > 0:
                 stroke_px = _pack(stroke_rgb, shape_alpha)
                 w = max(1, int(round(shape.stroke_width * scale)))
                 for closed, pts in polys:
                     if len(pts) >= 2:
-                        canvas.polyline([(px, py) for px, py in pts], stroke_px, w, closed)
+                        canvas.polyline(pts, stroke_px, w, closed)
 
     def __repr__(self):
         return f"SvgDoc(view_box={self.view_box}, shapes={len(self.shapes)})"

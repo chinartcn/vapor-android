@@ -734,6 +734,7 @@ name = "vapor-gfx"
 version = "1.0.0"
 dependencies = [
  "android_logger",
+ "libc",
  "log",
  "vapor-abi",
  "vapor-log",

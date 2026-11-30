@@ -268,11 +268,9 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
             nativeResize(w, h);
             running = true;
             new Thread(() -> {
+                // resume 内部重建 surface 并立即上屏一帧；上屏由 Rust presenter
+                // 接管，nativeRender 在 Android 上是空实现，无需再起空转 RenderThread。
                 nativeResume(surface);
-                if (running && renderThread == null) {
-                    renderThread = new RenderThread();
-                    renderThread.start();
-                }
             }, "vapor-resume").start();
             return;
         }
@@ -294,6 +292,8 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
                 renderThread.start();
             }
         }, "vapor-init");
+        // 启动线程运行 main.py 与首帧渲染，略提优先级降低冷启动掉帧。
+        initThread.setPriority(Thread.MAX_PRIORITY - 1);
         initThread.start();
     }
 

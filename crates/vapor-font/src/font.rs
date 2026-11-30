@@ -152,6 +152,10 @@ impl Face {
             if let Some(v) = guard.get(&key) {
                 return Some(v.clone());
             }
+            // 有界缓存：字号动画扫过大量 (字, size) 组合时避免无限增长。
+            if guard.len() > 8192 {
+                guard.clear();
+            }
             let v = Arc::new(self.rasterize_glyph(gid, px));
             guard.insert(key, v.clone());
             return Some(v);

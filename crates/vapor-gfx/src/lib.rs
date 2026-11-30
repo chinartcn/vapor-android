@@ -664,7 +664,14 @@ mod presenter {
         cell().0.lock().unwrap().stop = false;
         let handle = std::thread::Builder::new()
             .name("vapor-render".into())
-            .spawn(|| loop {
+            .spawn(|| {
+                #[cfg(target_os = "android")]
+                unsafe {
+                    // 渲染线程略高于默认 nice，降低 CPU 争抢导致的掉帧；
+                    // 不高于 UI/输入线程，避免点击响应被饿死。
+                    libc::setpriority(0, 0, -2);
+                }
+                loop {
                 let frame = {
                     let (m, cv) = cell();
                     let mut st = m.lock().unwrap();
@@ -691,6 +698,7 @@ mod presenter {
                 }
                 // 帧快照用完归还缓冲池，供下一帧复用（消除每帧大块分配）。
                 super::fb_pool::give(pixels);
+                }
             })
             .ok();
         *slot = handle;
