@@ -122,6 +122,10 @@ pub fn disc_impl(data: &mut [u8], w: i32, h: i32, cx: i32, cy: i32, r: i32, colo
 }
 
 pub fn ring_impl(data: &mut [u8], w: i32, h: i32, cx: i32, cy: i32, r: i32, width: i32, color: u32) {
+    // 环宽不小于半径时退化为实心圆，避免中心列（cx）永久漏画出现裂缝。
+    if width.max(1) >= r.max(1) {
+        return disc_impl(data, w, h, cx, cy, r, color);
+    }
     let inner = (r - width.max(1)).max(0);
     let ri = inner as f64 * inner as f64;
     let ro = r as f64 * r as f64;

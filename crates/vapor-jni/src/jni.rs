@@ -313,15 +313,23 @@ fn normalize_type(c: char) -> char {
     }
 }
 
-fn ret_type(req: &Value, sig: &str) -> char {
-    s(req, "ret")
+/// 从数组签名（如 "[F"）解析元素类型码；引用数组归为对象数组 'o'。
+fn array_elem_kind(sig: &str) -> char {
+    let c = sig.trim_start_matches('[').chars().next().unwrap_or('I');
+    match c {
+        'Z' | 'B' | 'C' | 'S' | 'I' | 'J' | 'F' | 'D' => normalize_type(c),
+        _ => 'o',
+    }
+}
+
+fn ret_type(req: &Value, sig: &str) -> char {    s(req, "ret")
         .and_then(|r| r.chars().next())
         .map(normalize_type)
         .unwrap_or_else(|| ret_from_sig(sig))
 }
 
 /// 把 JNI 调用结果包装为 JSON；对象类型创建全局引用并返回句柄。
-unsafe fn wrap_result(env: *mut c_void, t: char, raw: i64, obj: *mut c_void) -> Value {
+unsafe fn wrap_result(env: *mut c_void, t: char, raw: i64, obj: *mut c_void, sig: &str) -> Value {
     match t {
         'v' => json!({"t":"v"}),
         'z' | 'b' | 'c' | 's' | 'i' => json!({"t": t.to_string(), "v": raw as i32}),
@@ -348,8 +356,9 @@ unsafe fn wrap_result(env: *mut c_void, t: char, raw: i64, obj: *mut c_void) -> 
                 let g = new_g(env, obj);
                 let del: DeleteLocalRefFn = cast(tbl.DeleteLocalRef);
                 del(env, obj); // 全局引用已持有，释放调用产生的局部引用
+                let elem = array_elem_kind(sig);
                 let h = new_handle(
-                    if t == 'a' { HandleKind::Array('i') } else { HandleKind::Obj },
+                    if t == 'a' { HandleKind::Array(elem) } else { HandleKind::Obj },
                     g,
                 );
                 json!({"t": t.to_string(), "handle": h})
@@ -547,7 +556,7 @@ unsafe fn dispatch(env: *mut c_void, op: &str, req: &Value) -> Result<Value, Str
             if let Some(e) = check_exception(env) {
                 return Err(e);
             }
-            Ok(wrap_result(env, rt, raw, obj))
+            Ok(wrap_result(env, rt, raw, obj, &sig))
         }
         "new_object" => {
             let name = s(req, "class").ok_or("缺少 class")?;
@@ -686,17 +695,26 @@ unsafe fn dispatch(env: *mut c_void, op: &str, req: &Value) -> Result<Value, Str
                     let mut x: i32 = 0;
                     let f: GetArrayRegionFn = cast(tbl.GetIntArrayRegion);
                     f(env, h.ptr as *mut c_void, index, 1, &mut x as *mut i32 as *mut c_void);
+                    if let Some(e) = check_exception(env) {
+                        return Err(e);
+                    }
                     Ok(json!({"v": x}))
                 }
                 'j' => {
                     let mut x: i64 = 0;
                     let f: GetArrayRegionFn = cast(tbl.GetLongArrayRegion);
                     f(env, h.ptr as *mut c_void, index, 1, &mut x as *mut i64 as *mut c_void);
+                    if let Some(e) = check_exception(env) {
+                        return Err(e);
+                    }
                     Ok(json!({"v": x}))
                 }
                 'o' | 'l' => {
                     let f: unsafe extern "C" fn(*mut c_void, *mut c_void, i32) -> *mut c_void = cast(tbl.GetObjectArrayElement);
                     let o = f(env, h.ptr as *mut c_void, index);
+                    if let Some(e) = check_exception(env) {
+                        return Err(e);
+                    }
                     if o.is_null() {
                         Ok(json!({"handle": 0}))
                     } else {
@@ -782,8 +800,10 @@ unsafe fn field_op(env: *mut c_void, op: &str, req: &Value) -> Result<Value, Str
         (f(env, obj), true)
     };
     let fid = {
-        let n = CString::new(name.as_str()).unwrap();
-        let sg = CString::new(sig.as_str()).unwrap();
+        let n = CString::new(name.as_str())
+            .map_err(|_| "字段名含非法 NUL".to_string())?;
+        let sg = CString::new(sig.as_str())
+            .map_err(|_| "字段签名含非法 NUL".to_string())?;
         let tbl = env_table(env);
         let gf: GetMethodFn = cast(if static_ { tbl.GetStaticFieldID } else { tbl.GetFieldID });
         let id = gf(env, cls, n.as_ptr(), sg.as_ptr());
@@ -941,13 +961,13 @@ mod tests {
     #[test]
     fn float_result_keeps_fraction() {
         // 回归：float 返回值曾用 `as i64` 截断为整数（3.5 -> 3.0）。
-        let v = unsafe { wrap_result(std::ptr::null_mut(), 'f', (3.5f32).to_bits() as i64, std::ptr::null_mut()) };
+        let v = unsafe { wrap_result(std::ptr::null_mut(), 'f', (3.5f32).to_bits() as i64, std::ptr::null_mut(), "") };
         assert_eq!(v["v"].as_f64().unwrap(), 3.5);
     }
 
     #[test]
     fn double_result_keeps_fraction() {
-        let v = unsafe { wrap_result(std::ptr::null_mut(), 'd', (2.25f64).to_bits() as i64, std::ptr::null_mut()) };
+        let v = unsafe { wrap_result(std::ptr::null_mut(), 'd', (2.25f64).to_bits() as i64, std::ptr::null_mut(), "") };
         assert_eq!(v["v"].as_f64().unwrap(), 2.25);
     }
 }

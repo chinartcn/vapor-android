@@ -147,7 +147,7 @@ pub fn fs_exists(path: *const c_char) -> i32 {
 
 /// 列出目录，输出 JSON 数组字符串：`[{"name":"x","dir":false,"size":12}, ...]`
 pub fn fs_list(path: *const c_char, out_json: *mut c_char, cap: i32) -> i32 {
-    if out_json.is_null() {
+    if out_json.is_null() || cap < 0 {
         return VAPOR_ERR_ARG;
     }
     let (rel, out) = unsafe { (cstr(path), out_json.as_mut()) };

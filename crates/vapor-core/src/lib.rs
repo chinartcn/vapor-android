@@ -140,6 +140,8 @@ pub extern "C" fn vapor_shutdown() -> i32 {
 #[no_mangle]
 pub extern "C" fn vapor_pause() {
     renderer::pause();
+    // 暂停期间 presenter 不再 beat，必须让看护跳过，否则切后台 >8s 会被误判崩溃。
+    vapor_state::watchdog::mark_ready(false);
 }
 
 /// 用新的 ANativeWindow 快速恢复上屏（重建 window surface，复用 context/纹理）。
@@ -148,6 +150,8 @@ pub extern "C" fn vapor_resume(window: *mut c_void) {
     if !window.is_null() {
         renderer::resume(window);
     }
+    vapor_state::watchdog::beat();
+    vapor_state::watchdog::mark_ready(true);
 }
 
 // ---------------------------------------------------------------------------
@@ -481,12 +485,23 @@ pub extern "C" fn Java_com_vapor_RendererActivity_nativeShutdown(_env: *mut c_vo
     vapor_shutdown();
 }
 
+/// 查询 GL 是否已初始化：Java 用它判断能否走 resume 快路径。
+#[cfg(target_os = "android")]
+#[no_mangle]
+#[allow(non_snake_case)]
+pub extern "C" fn Java_com_vapor_RendererActivity_nativeIsReady(
+    _env: *mut c_void, _thiz: *mut c_void) -> u8 {
+    renderer::is_initialized() as u8
+}
+
 /// 切后台：只暂停上屏，保留 GL/Python 资源。
 #[cfg(target_os = "android")]
 #[no_mangle]
 #[allow(non_snake_case)]
 pub extern "C" fn Java_com_vapor_RendererActivity_nativePause(_env: *mut c_void, _thiz: *mut c_void) {
     renderer::pause();
+    // 暂停后 presenter 停止 beat，看护需同步跳过心跳判定。
+    vapor_state::watchdog::mark_ready(false);
 }
 
 /// 切回前台：用新的 Surface 快速恢复 GL（重建 window surface，复用 context/纹理）。
@@ -499,6 +514,9 @@ pub extern "C" fn Java_com_vapor_RendererActivity_nativeResume(
     if !window.is_null() {
         renderer::resume(window);
     }
+    // resume 内部已上屏一帧；复位看护并立即打点，避免恢复瞬间被误判超时。
+    vapor_state::watchdog::beat();
+    vapor_state::watchdog::mark_ready(true);
 }
 
 /// Activity 的 JNI 句柄（nativeInit 时注册），供 Python 侧 requestPermissions 等使用。
@@ -660,6 +678,10 @@ pub extern "C" fn Java_com_vapor_RendererActivity_nativeResize(
 #[cfg(not(target_os = "android"))]
 #[allow(non_snake_case)]
 pub extern "C" fn Java_com_vapor_RendererActivity_nativeRender(_env: *mut c_void, _thiz: *mut c_void) {}
+#[cfg(not(target_os = "android"))]
+#[allow(non_snake_case)]
+pub extern "C" fn Java_com_vapor_RendererActivity_nativeIsReady(
+    _env: *mut c_void, _thiz: *mut c_void) -> u8 { 0 }
 #[cfg(not(target_os = "android"))]
 #[allow(non_snake_case)]
 pub extern "C" fn Java_com_vapor_RendererActivity_nativeShutdown(_env: *mut c_void, _thiz: *mut c_void) {}

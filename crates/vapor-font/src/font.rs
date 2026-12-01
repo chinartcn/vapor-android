@@ -441,14 +441,14 @@ pub fn draw_line(
     px: f32,
     color: u32,
 ) -> f64 {
-    let ascent = faces[0].ascent_size(px);
-    let baseline = (y as f32 + ascent).round() as i32;
     let mut pen = x as f32;
     for ch in text.chars() {
         if ch == '\n' {
             continue;
         }
         let face = pick(faces, ch);
+        // 基线按实际绘制该字形的 face 计算，混排不同字体时避免整体错位。
+        let baseline = (y as f32 + face.ascent_size(px)).round() as i32;
         match face.glyph(ch, px) {
             Some(glyph) => {
                 let gx = pen.round() as i32 + glyph.left;
@@ -653,7 +653,10 @@ impl FontStack {
     }
 
     pub fn line_height(&self, size: f64) -> f64 {
-        self.faces[0].line_height_size(size as f32) as f64
+        self.faces
+            .iter()
+            .map(|f| f.line_height_size(size as f32))
+            .fold(0.0f32, f32::max) as f64
     }
 
     fn ascent(&self, size: f64) -> f64 {

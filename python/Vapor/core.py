@@ -13,6 +13,8 @@ re-render，没有 vdom。ref 的读写是 O(1) 链表操作。
 
 from __future__ import annotations
 
+import traceback
+
 from collections import OrderedDict, deque
 from collections.abc import Iterable, Mapping
 from typing import Any, Callable
@@ -175,6 +177,9 @@ def is_ref(value: Any) -> bool:
 
 def unref(value: Any) -> Any:
     if isinstance(value, (Ref, ComputedRef)):
+        return value.value
+    # 兼容 setup 暴露的代理 ref（带 __vapor_ref__ 标记，但不是 Ref 子类）。
+    if getattr(value, "__vapor_ref__", False) is True:
         return value.value
     return value
 
@@ -397,6 +402,8 @@ def to_raw(value):
         return [to_raw(v) for v in value._s.peek()]
     if isinstance(value, (Ref, ComputedRef)):
         return to_raw(value.peek())
+    if getattr(value, "__vapor_ref__", False) is True:
+        return to_raw(value.value)
     return value
 
 
@@ -515,10 +522,16 @@ def flush_jobs() -> None:
     _core.flush()
     while _jobs:
         job, _ = _jobs.popitem(last=False)
-        job()
+        try:
+            job()
+        except Exception:
+            traceback.print_exc()
     while _ticks:
         tick = _ticks.popleft()
-        tick._run()
+        try:
+            tick._run()
+        except Exception:
+            traceback.print_exc()
 
 
 def has_pending_jobs() -> bool:
@@ -605,7 +618,10 @@ class _Tick:
     def _run(self):
         cbs, self._cbs = self._cbs, []
         for cb in cbs:
-            cb()
+            try:
+                cb()
+            except Exception:
+                traceback.print_exc()
 
     def then(self, cb):
         self._cbs.append(cb)

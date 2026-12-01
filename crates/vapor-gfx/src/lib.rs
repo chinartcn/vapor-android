@@ -570,6 +570,17 @@ pub fn resume(window: *mut std::ffi::c_void) {
 #[cfg(target_os = "android")]
 static GL_STATE: std::sync::Mutex<Option<gles::GlState>> = std::sync::Mutex::new(None);
 
+/// GL 是否已成功初始化（供 Java 区分「首次初始化中」与「可快速 resume」）。
+#[cfg(target_os = "android")]
+pub fn is_initialized() -> bool {
+    GL_STATE.lock().map(|g| g.is_some()).unwrap_or(false)
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn is_initialized() -> bool {
+    false
+}
+
 /// 提交一帧：把当前帧缓冲上传并上屏（全帧）。
 pub fn present() {
     present_regions(None);

@@ -122,7 +122,14 @@ pub fn sign_apk_v1(apk: &[u8], alias: &str) -> Result<Vec<u8>, String> {
         let opt = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
         for (name, data) in &entries {
-            if name.starts_with("META-INF/") { continue; }
+            // 只丢弃旧签名文件，保留 META-INF/services、LICENSE 等其余条目。
+            if name.starts_with("META-INF/")
+                && (name.ends_with(".RSA")
+                    || name.ends_with(".SF")
+                    || name.ends_with("MANIFEST.MF"))
+            {
+                continue;
+            }
             zw.start_file(name, opt).map_err(|e| e.to_string())?;
             std::io::Write::write_all(&mut zw, data).map_err(|e| e.to_string())?;
         }

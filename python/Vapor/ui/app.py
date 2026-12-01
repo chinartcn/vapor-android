@@ -91,7 +91,10 @@ class App:
         if self.dirty_rects and self.width and self.height:
             ledger.set_canvas(self.width, self.height)
             ledger.begin_frame()
-        core.flush_jobs()
+        try:
+            core.flush_jobs()
+        except Exception as exc:
+            _warn(f"flush_jobs 失败: {exc}")
         self.pointer.update(now)
         self._run_animations(now)
         for hook in list(self._tick_hooks):
@@ -163,14 +166,21 @@ class App:
                 )
                 if needs:
                     t_render = time.monotonic()
-                    self.tick(start)
+                    try:
+                        self.tick(start)
+                    except Exception as exc:
+                        # 顶层兜底：单帧异常不能让渲染循环退出（画面冻结）。
+                        _warn(f"帧渲染异常: {exc}")
                     stat_ms += (time.monotonic() - t_render) * 1000.0
                     stat_layout += getattr(self, "_t_layout", 0.0) * 1000.0
                     stat_paint += getattr(self, "_t_paint", 0.0) * 1000.0
                     stat_present += getattr(self, "_t_present", 0.0) * 1000.0
                     stat_renders += 1
                 else:
-                    core.flush_jobs()
+                    try:
+                        core.flush_jobs()
+                    except Exception as exc:
+                        _warn(f"flush_jobs 失败: {exc}")
                 stat_frames += 1
                 now = time.monotonic()
                 if now - stat_t0 >= 2.0:
@@ -324,7 +334,7 @@ class App:
             if not handlers:
                 continue
             ev.target = node
-            for provider, modifiers in handlers:
+            for provider, modifiers in list(handlers):
                 try:
                     handler = provider()
                 except Exception as exc:

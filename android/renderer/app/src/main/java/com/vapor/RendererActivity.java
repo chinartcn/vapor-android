@@ -37,6 +37,7 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
     private native void nativeShutdown();
     private native void nativePause();
     private native void nativeResume(Surface surface);
+    private native boolean nativeIsReady();
     private native void nativeTouch(int action, float x, float y,
                                     int pointerId, int pointerCount, float x2, float y2);
     private native boolean nativeKey(int keycode, int action);
@@ -262,7 +263,7 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
         final String appDir = new File(files, "app").getAbsolutePath();
         final String privateDir = files.getAbsolutePath();
 
-        if (initialized) {
+        if (initialized && nativeIsReady()) {
             // 切回前台：不重起 initThread、不重跑 main.py，只快速恢复 GL —— 重建
             // window surface 并复用已有 context/着色器/纹理，随后立即上屏一帧消除黑屏。
             nativeResize(w, h);
@@ -272,6 +273,10 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
                 // 接管，nativeRender 在 Android 上是空实现，无需再起空转 RenderThread。
                 nativeResume(surface);
             }, "vapor-resume").start();
+            return;
+        }
+        if (initThread != null) {
+            // 首次初始化尚未完成（GL 未就绪）：忽略这次快速切回，避免并发起第二个 init。
             return;
         }
 
