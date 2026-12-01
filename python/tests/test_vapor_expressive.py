@@ -130,3 +130,64 @@ def test_draw_text_tolerates_legacy_six_arg_renderer():
     finally:
         _text.set_text_renderer(old)
     assert seen == [16]
+
+
+# ---------------------------------------------------------------------------
+# canvas.blit：RGBA 最近邻缩放 + src-over（fallback 路径与原生同语义）
+# ---------------------------------------------------------------------------
+
+def test_blit_draws_scaled_region_and_isolates():
+    w = h = 16
+    canvas = _canvas(w, h)
+    canvas.fill_rect(0, 0, w, h, V.rgb(0, 0, 0))
+    red = bytes([255, 0, 0, 255])
+    canvas.blit(red, 1, 1, 2, 2, w=4, h=4)
+    buf = canvas.buffer
+    for y in range(h):
+        for x in range(w):
+            px = _pixel(buf, w, x, y)
+            inside = 2 <= x < 6 and 2 <= y < 6
+            if inside:
+                assert px == (255, 0, 0, 255), (x, y, px)
+            else:
+                assert px == (0, 0, 0, 255), (x, y, px)
+
+
+def test_blit_alpha_blends_with_destination():
+    canvas = _canvas(4, 4)
+    canvas.fill_rect(0, 0, 4, 4, V.rgb(255, 255, 255))
+    red = bytes([255, 0, 0, 255])
+    canvas.blit(red, 1, 1, 0, 0, w=4, h=4, alpha=128)
+    r, g, b, a = _pixel(canvas.buffer, 4, 1, 1)
+    assert r == 255 and a == 255
+    assert 100 < g < 140, g
+    assert 100 < b < 140, b
+
+
+def test_mediabridge_split_image():
+    import Vapor.sdk as sdk
+    payload = ((2).to_bytes(4, "little") + (1).to_bytes(4, "little")
+               + bytes([1, 2, 3, 4, 5, 6, 7, 8]))
+    assert sdk.MediaBridge.split_image(payload) == (2, 1, bytes([1, 2, 3, 4, 5, 6, 7, 8]))
+    assert sdk.MediaBridge.split_image(b"") is None
+
+
+def test_mediabridge_consume_photo_returns_bytes_then_none(monkeypatch):
+    import base64
+    import Vapor.sdk as sdk
+
+    payload = ((1).to_bytes(4, "little") + (1).to_bytes(4, "little")
+               + bytes([255, 0, 0, 255]))
+    state = {"v": base64.b64encode(payload).decode()}
+    monkeypatch.setattr(sdk, "available", lambda: True)
+    monkeypatch.setattr(sdk, "find_class", lambda name: 1)
+    monkeypatch.setattr(sdk, "release", lambda h: None)
+
+    def fake_call_static(target, name, sig, args=None, ret="v"):
+        v = state["v"]
+        state["v"] = None
+        return {"v": v}
+
+    monkeypatch.setattr(sdk, "call_static", fake_call_static)
+    assert sdk.MediaBridge.consume_photo() == payload
+    assert sdk.MediaBridge.consume_photo() is None

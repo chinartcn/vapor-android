@@ -157,6 +157,64 @@ class Canvas:
         self._c.gradient(x, y, w, h, int(c1), int(c2), bool(vertical))
         self._mark(x, y, w, h)
 
+    def blit(self, pixels, sw, sh, x, y, w=None, h=None, alpha=255):
+        """把 RGBA8888 缓冲最近邻缩放后绘制到画布（逻辑坐标）。
+
+        pixels: 长度 >= sw*sh*4 的 bytes/bytearray，顺序 R,G,B,A。
+        w/h 缺省时按源尺寸绘制；alpha 为全局透明度系数 0-255。
+        原生与 fallback 两条路径语义一致（src-over 混合）。
+        """
+        sw, sh = int(sw), int(sh)
+        if sw <= 0 or sh <= 0:
+            return
+        w = int(w if w is not None else sw)
+        h = int(h if h is not None else sh)
+        if w <= 0 or h <= 0:
+            return
+        x, y, alpha = int(x), int(y), int(alpha)
+        px = int(round(x * self.scale))
+        py = int(round(y * self.scale))
+        pw = max(1, int(round(w * self.scale)))
+        ph = max(1, int(round(h * self.scale)))
+        native = getattr(self._c, "blit_rgba", None)
+        if native is not None:
+            try:
+                native(bytes(pixels), sw, sh, px, py, pw, ph, alpha)
+            except (AttributeError, TypeError):
+                self._blit_fallback(pixels, sw, sh, x, y, w, h, alpha)
+        else:
+            self._blit_fallback(pixels, sw, sh, x, y, w, h, alpha)
+        self._mark(x, y, w, h)
+
+    def _blit_fallback(self, pixels, sw, sh, x, y, w, h, alpha):
+        """纯 Python 逐像素实现：最近邻缩放 + src-over，与原生逐字节对齐。"""
+        buf = self.buffer
+        stride = self._pw * 4
+        ox0 = int(round(x * self.scale))
+        oy0 = int(round(y * self.scale))
+        pw = max(1, int(round(w * self.scale)))
+        ph = max(1, int(round(h * self.scale)))
+        for oy in range(ph):
+            py = oy0 + oy
+            if py < 0 or py >= self._ph:
+                continue
+            sy = min(sh - 1, oy * sh // ph)
+            for ox in range(pw):
+                px = ox0 + ox
+                if px < 0 or px >= self._pw:
+                    continue
+                sx = min(sw - 1, ox * sw // pw)
+                si = (sy * sw + sx) * 4
+                a = pixels[si + 3] * alpha // 255
+                if not a:
+                    continue
+                di = py * stride + px * 4
+                ia = 255 - a
+                buf[di] = (pixels[si] * a + buf[di] * ia) // 255
+                buf[di + 1] = (pixels[si + 1] * a + buf[di + 1] * ia) // 255
+                buf[di + 2] = (pixels[si + 2] * a + buf[di + 2] * ia) // 255
+                buf[di + 3] = 255
+
     def text(self, s, x, y, c, size=16, scale=None, weight=400):
         _text.draw_text(self, s, x, y, c, size=size, scale=scale, weight=weight)
 

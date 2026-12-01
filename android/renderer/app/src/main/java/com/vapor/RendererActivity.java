@@ -4,9 +4,12 @@ import android.app.Activity;
 import android.app.WallpaperManager;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.Bundle;
+import android.provider.MediaStore;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Surface;
@@ -14,11 +17,16 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.WindowManager;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 
 /**
  * app1 纯渲染器入口。
@@ -58,11 +66,142 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
     /** 通知点击带来的目标路由；由 Python 通过 consumePendingRoute() 取走并清零。 */
     private static volatile String pendingRoute;
 
+    /** 当前前台 Activity 实例：供静态 Java 能力桥（拍照 / 壁纸解码）回调主线程。 */
+    private static volatile RendererActivity activity;
+
+    /** 拍照结果（RGBA 载荷，Base64 过桥）；consumePhoto 读取后清空。 */
+    private static volatile byte[] pendingPhoto;
+
+    private static final int REQ_TAKE_PHOTO = 9001;
+
     /** 供 Python 读取并消费启动路由：同一条通知只导航一次。 */
     public static String consumePendingRoute() {
         String route = pendingRoute;
         pendingRoute = null;
         return route;
+    }
+
+    // ---- 图片 / 拍照 / 网络能力桥（供 Python MediaBridge 调用） ----
+
+    /** 取回并清空拍照结果（Base64："8 字节头 + RGBA"）；无则返回 null。 */
+    public static String consumePhoto() {
+        byte[] v = pendingPhoto;
+        pendingPhoto = null;
+        return v == null ? null : android.util.Base64.encodeToString(v, android.util.Base64.NO_WRAP);
+    }
+
+    /** 读系统壁纸 → 缩放到 maxSide → Base64("8 字节头 + RGBA")；失败返回 ""。 */
+    public static String decodeWallpaper(int maxSide) {
+        try {
+            RendererActivity act = activity;
+            if (act == null) return "";
+            WallpaperManager wm = WallpaperManager.getInstance(act.getApplicationContext());
+            Drawable d = wm.getDrawable();
+            if (d == null) return "";
+            Bitmap bmp = decodeDrawable(d, maxSide);
+            return encodeBitmap(bmp);
+        } catch (Throwable t) {
+            android.util.Log.w("vapor", "decodeWallpaper 失败", t);
+            return "";
+        }
+    }
+
+    /** 下载图片 URL → 缩放 → Base64("8 字节头 + RGBA")；失败返回 ""。 */
+    public static String decodeUrlToRgba(String urlStr, int maxSide) {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(urlStr);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(8000);
+            Bitmap bmp;
+            try (InputStream in = conn.getInputStream()) {
+                bmp = BitmapFactory.decodeStream(in);
+            }
+            if (bmp == null) return "";
+            float s = Math.min(1f, (float) maxSide / Math.max(bmp.getWidth(), bmp.getHeight()));
+            Bitmap scaled = Bitmap.createScaledBitmap(bmp,
+                    Math.max(1, (int) (bmp.getWidth() * s)),
+                    Math.max(1, (int) (bmp.getHeight() * s)), true);
+            if (scaled != bmp) bmp.recycle();
+            String out = encodeBitmap(scaled);
+            scaled.recycle();
+            return out;
+        } catch (Throwable t) {
+            android.util.Log.w("vapor", "decodeUrlToRgba 失败: " + t);
+            return "";
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    /** HTTP GET，返回响应字符串；在 core.task 的后台线程里调用。 */
+    public static String httpGet(String urlStr) {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(urlStr);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(8000);
+            try (InputStream in = conn.getInputStream()) {
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) != -1) bos.write(buf, 0, n);
+                return new String(bos.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("vapor", "httpGet 失败: " + t);
+            return "";
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    /** 调起系统相机（缩略图回传）；必须在主线程 startActivityForResult。 */
+    public static void takePhoto() {
+        final RendererActivity act = activity;
+        if (act == null) return;
+        act.runOnUiThread(() -> {
+            try {
+                Intent take = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+                act.startActivityForResult(take, REQ_TAKE_PHOTO);
+            } catch (Throwable t) {
+                android.util.Log.w("vapor", "takePhoto 失败", t);
+            }
+        });
+    }
+
+    @Override
+    protected void onActivityResult(int req, int result, Intent data) {
+        super.onActivityResult(req, result, data);
+        if (req == REQ_TAKE_PHOTO && result == RESULT_OK && data != null) {
+            Bundle b = data.getExtras();
+            Bitmap bmp = (b == null) ? null : (Bitmap) b.get("data");
+            if (bmp != null) {
+                pendingPhoto = payload(bmp.getWidth(), bmp.getHeight(), bitmapToRgba(bmp));
+            }
+        }
+    }
+
+    /** 把 Bitmap 编成 Base64("8 字节小端 (宽,高) + RGBA")。 */
+    private static String encodeBitmap(Bitmap bmp) {
+        if (bmp == null) return "";
+        try {
+            return android.util.Base64.encodeToString(
+                    payload(bmp.getWidth(), bmp.getHeight(), bitmapToRgba(bmp)),
+                    android.util.Base64.NO_WRAP);
+        } finally {
+            bmp.recycle();
+        }
+    }
+
+    private static byte[] payload(int w, int h, byte[] rgba) {
+        byte[] out = new byte[8 + rgba.length];
+        ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN).putInt(w).putInt(h);
+        System.arraycopy(rgba, 0, out, 8, rgba.length);
+        return out;
     }
 
     private void captureRoute(Intent intent) {
@@ -84,6 +223,7 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        activity = this;
         captureRoute(getIntent());
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         // 安装纯 Java 崩溃看护：守护线程不阻塞地检查 native 心跳，
@@ -311,6 +451,35 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
                 | (int) (b / n);
     }
 
+    /** 从 Drawable 取原尺寸并按 maxSide 等比缩放（避免巨图 OOM）。 */
+    private static Bitmap decodeDrawable(Drawable d, int maxSide) {
+        int w = d.getIntrinsicWidth() > 0 ? d.getIntrinsicWidth() : maxSide;
+        int h = d.getIntrinsicHeight() > 0 ? d.getIntrinsicHeight() : maxSide;
+        float s = Math.min(1f, (float) maxSide / Math.max(w, h));
+        Bitmap bmp = Bitmap.createBitmap(Math.max(1, (int) (w * s)),
+                Math.max(1, (int) (h * s)), Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bmp);
+        d.setBounds(0, 0, bmp.getWidth(), bmp.getHeight());
+        d.draw(c);
+        return bmp;
+    }
+
+    /** ARGB_8888 Bitmap → RGBA8888 字节序（R,G,B,A）。 */
+    private static byte[] bitmapToRgba(Bitmap bmp) {
+        int w = bmp.getWidth(), h = bmp.getHeight();
+        int[] px = new int[w * h];
+        bmp.getPixels(px, 0, w, 0, 0, w, h);
+        byte[] out = new byte[w * h * 4];
+        for (int i = 0; i < px.length; i++) {
+            int c = px[i];
+            out[i * 4] = (byte) ((c >> 16) & 0xFF);
+            out[i * 4 + 1] = (byte) ((c >> 8) & 0xFF);
+            out[i * 4 + 2] = (byte) (c & 0xFF);
+            out[i * 4 + 3] = (byte) ((c >>> 24) & 0xFF);
+        }
+        return out;
+    }
+
     /** 当前设备的主 ABI（决定复制哪一份 PyO3 原生扩展）。 */
     private String abiTag() {        String[] abis = android.os.Build.SUPPORTED_ABIS;
         if (abis != null) {
@@ -444,6 +613,7 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
     @Override
     protected void onDestroy() {
         running = false;
+        if (activity == this) activity = null;
         // 只在 Python 主线程已退出时做完整销毁；app.run() 仍在跑时强制 shutdown
         // 会与 Python 侧竞争，交给进程退出回收，避免退出崩溃。
         if (initThread == null || !initThread.isAlive()) {

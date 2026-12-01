@@ -41,6 +41,48 @@ fn blend_px(data: &mut [u8], w: i32, x: i32, y: i32, r: u8, g: u8, b: u8, a: u8)
     put(data, w, x, y, color);
 }
 
+/// 把一段 RGBA8888 像素缓冲（src 为 [R,G,B,A,...]）最近邻缩放后 blit 到 framebuffer。
+///
+/// `dw_out`/`dh_out` 是目标物理像素尺寸（>0）；`cw`/`ch` 是 framebuffer 物理宽高。
+/// `dx`/`dy` 已是物理像素坐标（Python 侧换算），本函数不再做逻辑缩放。
+/// 只写目标矩形内像素，天然支持脏区；混合语义与 `put()` 的 src-over 完全一致。
+pub fn blit_rgba_impl(
+    dst: &mut [u8], cw: i32, ch: i32,
+    src: &[u8], sw: i32, sh: i32,
+    dx: i32, dy: i32, dw_out: i32, dh_out: i32, alpha: u8,
+) {
+    if sw <= 0 || sh <= 0 || dw_out <= 0 || dh_out <= 0 || cw <= 0 || ch <= 0 {
+        return;
+    }
+    for oy in 0..dh_out {
+        let py = dy + oy;
+        if py < 0 || py >= ch {
+            continue;
+        }
+        let sy = (oy * sh / dh_out).clamp(0, sh - 1);
+        for ox in 0..dw_out {
+            let px = dx + ox;
+            if px < 0 || px >= cw {
+                continue;
+            }
+            let sx = (ox * sw / dw_out).clamp(0, sw - 1);
+            let si = ((sy * sw + sx) as usize) * 4;
+            if si + 3 >= src.len() {
+                continue;
+            }
+            let a = (src[si + 3] as u32 * alpha as u32) / 255;
+            if a == 0 {
+                continue;
+            }
+            let color = (a << 24)
+                | ((src[si] as u32) << 16)
+                | ((src[si + 1] as u32) << 8)
+                | (src[si + 2] as u32);
+            put(dst, cw, px, py, color);
+        }
+    }
+}
+
 pub fn fill_rect_impl(data: &mut [u8], w: i32, h: i32, x: i32, y: i32, rw: i32, rh: i32, color: u32) {
     if rw <= 0 || rh <= 0 || w <= 0 || h <= 0 {
         return;
@@ -729,6 +771,25 @@ impl Canvas {
         })
     }
 
+    /// 从 Python 传入的 RGBA8888 缓冲 blit 到画布（物理像素坐标，Python 侧已换算）。
+    #[pyo3(signature = (src, sw, sh, dx, dy, dw, dh, alpha=255))]
+    fn blit_rgba(
+        &self,
+        src: &[u8],
+        sw: i32,
+        sh: i32,
+        dx: i32,
+        dy: i32,
+        dw: i32,
+        dh: i32,
+        alpha: u8,
+    ) -> PyResult<()> {
+        let (cw, ch) = (self.pw, self.ph);
+        with_pixels(self.addr, self.len, |data| {
+            blit_rgba_impl(data, cw, ch, src, sw, sh, dx, dy, dw, dh, alpha)
+        })
+    }
+
     #[pyo3(signature = (src_addr, src_len, sw, sh, dx, dy, alpha=255))]
     #[allow(clippy::too_many_arguments)]
     fn blit(
@@ -867,5 +928,35 @@ mod tests {
         // (10,10) 位于两个矩形重叠区，nonzero 下应被填充。
         let i = (10 * 16 + 10) * 4;
         assert_eq!(buf[i], 255, "nonzero 重叠区应填充");
+    }
+
+    #[test]
+    fn blit_writes_only_target_rect() {
+        // 8x8 画布初始为黑，把 1x1 红像素放大到 (2,2) 起 3x3 区域。
+        let mut buf = [0u8; 8 * 8 * 4];
+        let src = [255u8, 0, 0, 255]; // 单个不透明红像素
+        blit_rgba_impl(&mut buf, 8, 8, &src, 1, 1, 2, 2, 3, 3, 255);
+        for y in 0..8 {
+            for x in 0..8 {
+                let i = (y * 8 + x) * 4;
+                let inside = (2..5).contains(&x) && (2..5).contains(&y);
+                if inside {
+                    assert_eq!((buf[i], buf[i + 1], buf[i + 2]), (255, 0, 0), "矩形内应为红 ({x},{y})");
+                } else {
+                    assert_eq!((buf[i], buf[i + 1], buf[i + 2]), (0, 0, 0), "矩形外应保持黑 ({x},{y})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn blit_alpha_blends_with_destination() {
+        // 目标已有白色，半透明红叠加后应偏向红但保留一定亮度。
+        let mut buf = [255u8; 4];
+        let src = [255u8, 0, 0, 255]; // 红，全局 alpha 128
+        blit_rgba_impl(&mut buf, 1, 1, &src, 1, 1, 0, 0, 1, 1, 128);
+        assert_eq!(buf[0], 255);
+        assert!(buf[1] > 100 && buf[1] < 140, "绿色应被部分压暗: {}", buf[1]);
+        assert!(buf[2] > 100 && buf[2] < 140, "蓝色应被部分压暗: {}", buf[2]);
     }
 }

@@ -26,7 +26,7 @@ __all__ = [
     "call_static", "call_method", "new_object", "get_string", "release",
     "Toast", "Vibrator", "Clipboard", "Device", "Battery", "Intent", "Prefs",
     "Context", "AndroidLog", "PackageInfo", "Storage", "launch_route",
-    "Permissions", "Location", "Telephony", "Notifications",
+    "Permissions", "Location", "Telephony", "Notifications", "MediaBridge",
 ]
 
 
@@ -224,6 +224,106 @@ def launch_route() -> str:
         return str(res.get("v") or "")
     except Exception:
         return ""
+
+
+class MediaBridge:
+    """图片解码 / 拍照 / 网络请求的 Java 桥。
+
+    Java 侧返回 Base64 字符串（byte[] 无法经济地逐元素过桥），
+    图片类结果统一是 ``8 字节小端 (宽, 高) + RGBA8888`` 载荷。
+    耗时操作（http_get / decode）应在 ``core.task`` 的后台函数里调用，
+    结果经 ``core.task(..., then=...)`` 回主线程后再 ``canvas.blit``。
+    """
+
+    HOST_ACTIVITY = "com/vapor/RendererActivity"
+
+    @staticmethod
+    def available() -> bool:
+        return available()
+
+    @staticmethod
+    def _decode(b64) -> bytes | None:
+        if not b64:
+            return None
+        try:
+            return base64.b64decode(b64)
+        except Exception:
+            return None
+
+    @staticmethod
+    def split_image(data) -> tuple[int, int, bytes] | None:
+        """把 ``8 字节头 + RGBA`` 拆成 (宽, 高, 像素)；无效返回 None。"""
+        if not data or len(data) < 8:
+            return None
+        w = int.from_bytes(data[0:4], "little")
+        h = int.from_bytes(data[4:8], "little")
+        px = bytes(data[8:])
+        if w <= 0 or h <= 0 or len(px) < w * h * 4:
+            return None
+        return w, h, px
+
+    @staticmethod
+    def decode_wallpaper(max_side: int = 512) -> bytes | None:
+        """读系统壁纸 → 缩放到 max_side → ``8 字节头 + RGBA`` bytes。"""
+        if not available():
+            return None
+        try:
+            cls = find_class(MediaBridge.HOST_ACTIVITY)
+            res = call_static(cls, "decodeWallpaper", "(I)Ljava/lang/String;",
+                              [arg_int(int(max_side))], ret="l")
+            return MediaBridge._decode(res.get("v"))
+        except Exception:
+            return None
+
+    @staticmethod
+    def decode_url(url: str, max_side: int = 512) -> bytes | None:
+        """下载图片 URL → 缩放 → ``8 字节头 + RGBA`` bytes（供封面等）。"""
+        if not available():
+            return None
+        try:
+            cls = find_class(MediaBridge.HOST_ACTIVITY)
+            res = call_static(cls, "decodeUrlToRgba",
+                              "(Ljava/lang/String;I)Ljava/lang/String;",
+                              [arg_str(url), arg_int(int(max_side))], ret="l")
+            return MediaBridge._decode(res.get("v"))
+        except Exception:
+            return None
+
+    @staticmethod
+    def take_photo() -> None:
+        """调起系统相机；结果由 Activity 存入静态槽，主线程 consume_photo() 取回。"""
+        if not available():
+            return
+        try:
+            cls = find_class(MediaBridge.HOST_ACTIVITY)
+            call_static(cls, "takePhoto", "()V", [], ret="v")
+        except Exception:
+            pass
+
+    @staticmethod
+    def consume_photo() -> bytes | None:
+        """取回并清空拍照结果；无结果返回 None。应在主线程 on_tick 里调用。"""
+        if not available():
+            return None
+        try:
+            cls = find_class(MediaBridge.HOST_ACTIVITY)
+            res = call_static(cls, "consumePhoto", "()Ljava/lang/String;", [], ret="l")
+            return MediaBridge._decode(res.get("v"))
+        except Exception:
+            return None
+
+    @staticmethod
+    def http_get(url: str) -> str:
+        """Java 侧 GET，返回响应字符串。必须在 core.task 的后台 fn 里调用。"""
+        if not available():
+            return ""
+        try:
+            cls = find_class(MediaBridge.HOST_ACTIVITY)
+            res = call_static(cls, "httpGet", "(Ljava/lang/String;)Ljava/lang/String;",
+                              [arg_str(url)], ret="l")
+            return str(res.get("v") or "")
+        except Exception:
+            return ""
 
 
 # ---------------------------------------------------------------------------
