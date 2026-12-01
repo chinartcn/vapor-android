@@ -20,6 +20,7 @@ _HOST = "com/vapor/RendererActivity"
 _state = None
 _search_ref = None
 _cover_gen = 0
+_tick_app = None
 
 
 def get_state():
@@ -34,16 +35,40 @@ def get_state():
             "duration_ms": core.ref(0),
             "cover": core.ref(None),      # (rgba, sw, sh)
             "lyric": core.ref([]),
+            "error": core.ref(""),        # 最近一次播放失败信息（成功后清空）
         }
+    _ensure_tick()
     return _state
 
 
 def reset_state():
     """清空模块状态（测试隔离 / 诊断用）。"""
-    global _state, _search_ref, _cover_gen
+    global _state, _search_ref, _cover_gen, _tick_app
     _state = None
     _search_ref = None
     _cover_gen = 0
+    _tick_app = None
+
+
+def _ensure_tick():
+    """把进度轮询常驻到当前 App，不随音乐页销毁而注销。
+
+    否则按 Home 回桌面后 ``tick_poll`` 被 cleanup 注销，首曲播完不再自动切歌。
+    每个 App 实例只注册一次；``tick_poll`` 内部有空转保护，常驻开销可忽略。
+    """
+    global _tick_app
+    try:
+        from ..ui.app import App
+    except Exception:
+        return
+    app = getattr(App, "current", None)
+    if app is None or app is _tick_app:
+        return
+    try:
+        app.on_tick(tick_poll)
+        _tick_app = app
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -147,6 +172,8 @@ def status_text() -> str:
         if st["query"].value:
             return "没有找到可试听的歌曲"
         return "搜索歌曲，在线试听 30 秒"
+    if st["error"].value and not st["playing"].value:
+        return "播放失败，已尝试跳过"
     return "正在播放 · 30 秒试听" if st["playing"].value else "已暂停 · 30 秒试听"
 
 
@@ -219,12 +246,21 @@ def tick_poll(_now=None):
     st = get_state()
     if not st["queue"].value:
         return
+    # 播放失败：Java 侧记录错误 → 本帧停表并跳到下一首，避免 UI 永远"正在播放"。
+    err = _java("consumeAudioError", "()Ljava/lang/String;", ret="l", default="") or ""
+    if err:
+        st["error"].value = str(err)
+        st["playing"].value = False
+        next_track()
+        return
     pos = int(_java("audioPosition", "()I", ret="i", default=0) or 0)
     dur = int(_java("audioDuration", "()I", ret="i", default=0) or 0)
     st["position_ms"].value = pos
     if dur > 0:
         st["duration_ms"].value = dur
     playing = bool(_java("audioPlaying", "()Z", ret="b", default=False))
+    if playing and st["error"].value:
+        st["error"].value = ""      # 真正出声后清掉上一次失败提示
     if st["playing"].value and not playing and dur > 0 and pos > dur * 0.6:
         next_track()
 

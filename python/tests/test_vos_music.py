@@ -164,6 +164,41 @@ def test_tick_poll_ignores_user_pause(monkeypatch):
     assert state["index"].value == 0
 
 
+def test_get_state_registers_persistent_tick_once(monkeypatch):
+    import Vapor.ui.app as appmod
+
+    registered = []
+
+    class _FakeApp:
+        def on_tick(self, fn):
+            registered.append(fn)
+
+    monkeypatch.setattr(appmod.App, "current", _FakeApp(), raising=False)
+    music.get_state()
+    music.get_state()
+    assert registered.count(music.tick_poll) == 1
+
+
+def test_tick_poll_skips_on_playback_error(monkeypatch):
+    def fake_java(method, sig, args=None, ret="v", default=None):
+        if method == "consumeAudioError":
+            return "MediaPlayer error 1/-1004"
+        if method == "playAudio":
+            return None
+        return 0 if ret in ("i",) else None
+
+    monkeypatch.setattr(music, "_java", fake_java)
+    state = music.get_state()
+    state["queue"].value = _queue(2)
+    state["index"].value = 0
+    state["playing"].value = True
+
+    music.tick_poll()
+
+    assert state["index"].value == 1
+    assert state["error"].value
+
+
 def test_music_app_registered():
     assert "MdMusicApp" in apps.__all__
     assert apps.MdMusicApp in apps.COMPONENTS

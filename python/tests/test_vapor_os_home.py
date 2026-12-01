@@ -214,6 +214,29 @@ def test_wallpaper_paints_real_image_when_set():
     assert canvas.gradients and not canvas.blits
 
 
+def _walk(node):
+    yield node
+    for child in getattr(node, "children", ()):
+        yield from _walk(child)
+
+
+def test_home_mini_player_follows_music_queue():
+    from Vapor.vos import music
+    music.reset_state()
+    try:
+        st = music.get_state()
+        home = build(apps=_apps(4))
+        mini = [n for n in _walk(home) if (n.extra or {}).get("mini_player")]
+        assert mini and mini[0].visible is False
+
+        st["queue"].value = [{"id": 1, "title": "歌", "artist": "人", "url": "u",
+                              "duration_ms": 30000, "cover": ""}]
+        core.flush_jobs()
+        assert mini[0].visible is True
+    finally:
+        music.reset_state()
+
+
 def test_no_hardcoded_color():
     path = os.path.join(os.path.dirname(Vapor.__file__),
                         "..", "examples", "vapor_os", "screens", "home.py")

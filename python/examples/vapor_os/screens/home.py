@@ -284,6 +284,44 @@ class HomeScreen(Component):
         if widget_nodes:
             root.add(widget_row)
 
+        # ---- 桌面迷你播放器：队列非空时显示，点击进入音乐页 ----
+        try:
+            from Vapor.vos import music as _music
+            _mst = _music.get_state()
+        except Exception:
+            _music = None
+            _mst = None
+        if _mst is not None:
+            mini = r.element("view", {
+                "dir": "row", "align": "center", "h": 64,
+                "margin": [16, 4], "padding": [12, 8], "gap": 12,
+                "radius": float(shape_for("card", "rest")),
+            })
+            r.bind_attr(mini, "bg", lambda: _role("surfaceContainerHigh"))
+            glyph = r.element("view", {"w": 32, "h": 32, "radius": 16})
+            glyph.props["paint"] = (
+                lambda canvas, box: canvas.disc(
+                    box.x + box.w / 2, box.y + box.h / 2,
+                    min(box.w, box.h) / 2, _role("primary"))
+            )
+            mini.add(glyph)
+            text_col = r.element("view", {"dir": "column", "grow": 1, "gap": 2})
+            text_col.add(_label(r, lambda: _music.current_field("title"), "titleSmall"))
+            text_col.add(_label(r, lambda: _music.current_field("artist"),
+                                "bodySmall", "onSurfaceVariant"))
+            mini.add(text_col)
+
+            def on_mini_click(ev):
+                callback = props.get("on_open")
+                if callable(callback):
+                    callback("music")
+
+            r.on(mini, "click", lambda c=on_mini_click: (lambda e=None: c(e)))
+            set_a11y(mini, role=A11yRole.BUTTON, label="正在播放")
+            mini.extra["mini_player"] = True
+            r.bind_show(mini, lambda: bool(_mst["queue"].value))
+            root.add(mini)
+
         # ---- 页面区：只构建当前页 ----
         pager = r.element("view", {"dir": "column", "grow": 1, "w": "100%",
                                    "overflow": "hidden"})

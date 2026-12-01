@@ -190,6 +190,15 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
     // ---- MediaPlayer 播放（文档4 区块，独立于上面的图片/网络桥）----
 
     private static MediaPlayer mediaPlayer;
+    /** 最近一次播放失败信息；由 Python consumeAudioError() 取走并清零。 */
+    private static volatile String audioError;
+
+    /** Python 读取并清空播放错误：每次只消费一次，供切换下一首。 */
+    public static String consumeAudioError() {
+        String err = audioError;
+        audioError = null;
+        return err;
+    }
 
     /** 播放音频 URL（iTunes https m4a 或本地文件路径）；完成回调由 Python 轮询控制。 */
     public static void playAudio(String url) {
@@ -197,6 +206,7 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
             try { mediaPlayer.release(); } catch (Exception ignored) {}
             mediaPlayer = null;
         }
+        audioError = null;
         MediaPlayer player = new MediaPlayer();
         mediaPlayer = player;
         try {
@@ -207,11 +217,13 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
             });
             player.setOnErrorListener((mp, what, extra) -> {
                 android.util.Log.w("vapor", "MediaPlayer 错误: " + what + "/" + extra);
+                audioError = "MediaPlayer error " + what + "/" + extra;
                 return true;
             });
             player.prepareAsync();
         } catch (Exception e) {
             android.util.Log.w("vapor", "playAudio 失败: " + e);
+            audioError = "playAudio failed: " + e;
         }
     }
 

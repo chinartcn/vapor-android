@@ -1130,23 +1130,6 @@ class MdWallpaperApp(Component):
 _MUSIC_SEEDS = ("周杰伦", "真的爱你", "Taylor Swift")
 
 
-def _register_tick(fn):
-    """注册逐帧回调；无 App（纯组件测试）时返回 None。"""
-    try:
-        from ..ui.app import on_tick
-        return on_tick(fn)
-    except Exception:
-        return None
-
-
-def _unregister_tick(handle):
-    try:
-        from ..ui.app import off_tick
-        off_tick(handle)
-    except Exception:
-        pass
-
-
 def _music_icon_button(r, icon_name, on_click):
     return r.component_node("MdIconButton", {
         "icon": icon_name,
@@ -1163,10 +1146,8 @@ class MdMusicApp(Component):
     @staticmethod
     def setup(props, ctx):
         from . import music
+        # 进度轮询由 music 模块常驻到 App，不随页面销毁注销（切页继续播放）。
         music.get_state()
-        handle = _register_tick(music.tick_poll)
-        if handle is not None:
-            ctx.on_cleanup(lambda: _unregister_tick(handle))
         return {}
 
     @staticmethod
