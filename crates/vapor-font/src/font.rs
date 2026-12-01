@@ -49,6 +49,15 @@ pub struct Face {
     presence_cache: Mutex<HashMap<u32, bool>>,
 }
 
+// SAFETY: Face 的所有可变状态（cache / advance_cache / presence_cache）都由 Mutex
+// 保护；TtFace 解析完成后只读；字体字节保存在 Box<[u8]> 中、堆地址稳定并随 Face
+// 一起移动。Python 侧对该对象的访问由 GIL 串行化，因此 Arc<Face> 跨线程共享是安全的。
+// 这让 Font / FontStack 成为 Send 的 PyClass，支持「后台线程加载字体、主线程使用」
+// 的既定用法（Font.install(defer=True) / core.spawn 预热字体），避免 PyO3 的
+// unsendable 断言 "Font is unsendable, but sent to another thread"。
+unsafe impl Send for Face {}
+unsafe impl Sync for Face {}
+
 #[inline]
 fn size_key(px: f32) -> u64 {
     (px.max(1.0) * 10.0).round() as u64
@@ -530,7 +539,7 @@ fn with_pixels<R>(addr: u64, len: usize, f: impl FnOnce(&mut [u8]) -> R) -> PyRe
 // Python 侧：Font（单字体） / FontStack（按字符回退）
 // ---------------------------------------------------------------------------
 
-#[pyclass(module = "Vapor._ui", name = "Font", unsendable)]
+#[pyclass(module = "Vapor._ui", name = "Font")]
 pub struct Font {
     pub face: Arc<Face>,
 }
@@ -632,7 +641,7 @@ impl Font {
     }
 }
 
-#[pyclass(module = "Vapor._ui", name = "FontStack", unsendable)]
+#[pyclass(module = "Vapor._ui", name = "FontStack")]
 pub struct FontStack {
     pub faces: Vec<Arc<Face>>,
 }
