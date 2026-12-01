@@ -14,7 +14,10 @@ from ..theme import get_shape
 from ..ui.motion import SPRING, reduced_motion, spring
 from ..ui.renderer import queue_dirty
 
-__all__ = ["MorphSpec", "morph_radius", "ShapeMorph", "morph_shape_paint"]
+__all__ = [
+    "MorphSpec", "morph_radius", "ShapeMorph", "morph_shape_paint",
+    "BUTTON", "CARD", "FAB", "CHIP",
+]
 
 
 @dataclass(frozen=True)
@@ -24,6 +27,13 @@ class MorphSpec:
     rest: str
     pressed: str
     speed: str = "fast"
+
+
+# 组件常用形变预设（rest, pressed 顺序与现有调用一致）。
+BUTTON = MorphSpec("large", "extraLarge")
+CARD = MorphSpec("medium", "largeIncreased")
+FAB = MorphSpec("large", "extraExtraLarge")
+CHIP = MorphSpec("small", "medium")
 
 
 def _spring_ease(spec: MorphSpec):

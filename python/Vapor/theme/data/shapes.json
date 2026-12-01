@@ -20,7 +20,8 @@
     "button": "full",
     "chip": 8,
     "dialog": 28,
-    "card": 12,
+    "card": ["medium", "largeIncreased"],
+    "fab": "large",
     "button_pressed": [8, 8, 12, 16, 16],
     "button_square_expressive": [12, 12, 16, 28, 28]
   },

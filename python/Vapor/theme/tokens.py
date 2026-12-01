@@ -21,6 +21,7 @@ __all__ = [
     "TYPE_SCALE", "TYPE_SCALE_COMPOSE", "TYPE_SCALE_EMPHASIZED",
     "SHAPES", "SHAPE_COMPONENT_DEFAULTS",
     "SPACING", "get_role_names", "get_type_style", "get_shape", "get_spacing",
+    "shape_for", "type_for",
 ]
 
 _DATA = Path(__file__).resolve().parent / "data"
@@ -113,3 +114,47 @@ def get_shape(name: str, shortest_side: float | None = None) -> float:
 def get_spacing(name: str) -> int:
     """取 4dp 网格间距档位。"""
     return SPACING[name]
+
+
+# 组件缺省形状兜底：走 named token，避免组件里散落魔法数字。
+_DEFAULT_SHAPE = float(SHAPES["medium"])
+# ``full`` 拿不到容器最短边时退回超大圆角（接近胶囊），作为可观测的规范兜底。
+_FULL_FALLBACK = float(SHAPES["extraExtraLarge"])
+_STATE_INDEX = {"rest": 0, "pressed": -1, "selected": -1}
+
+
+def shape_for(
+    component: str,
+    state: str = "rest",
+    shortest_side: float | None = None,
+) -> float:
+    """按「组件 + 状态」取圆角（dp），杜绝组件写死 ``radius=14`` 之类魔法数字。
+
+    - ``component`` 命中 ``SHAPE_COMPONENT_DEFAULTS``；
+    - 值为列表时按 ``state``（rest/pressed/selected）取对应形态；
+    - 值可为形状 token 名（如 ``full``/``large``）或直接的数字；
+    - ``full`` 需要容器最短边；未提供时退回超大圆角（见 ``_FULL_FALLBACK``）。
+    """
+    base: Any = SHAPE_COMPONENT_DEFAULTS.get(component, _DEFAULT_SHAPE)
+    if isinstance(base, (list, tuple)):
+        idx = _STATE_INDEX.get(state, 0)
+        base = base[idx]
+    if isinstance(base, str):
+        if base == "full" and shortest_side is None:
+            return _FULL_FALLBACK
+        return get_shape(base, shortest_side)
+    return float(base)
+
+
+def type_for(
+    role: str,
+    emphasized: bool = False,
+    lang: str = "zh",
+) -> dict[str, Any]:
+    """按字阶角色取 spec（fontSize/lineHeight/fontWeight/...）。
+
+    默认中文行高系数 1.07；拉丁场景传 ``lang="en"`` 得到 1.0 行高。
+    ``emphasized=True`` 取更重字重档（不依赖可变字体轴；对比强化由使用方配色承担）。
+    """
+    factor = 1.07 if lang in ("zh", "ja", "ko") else 1.0
+    return get_type_style(role, emphasized=emphasized, lang_height_factor=factor)

@@ -128,7 +128,9 @@ def test_shape_component_defaults():
     assert SHAPE_COMPONENT_DEFAULTS["button"] == "full"
     assert SHAPE_COMPONENT_DEFAULTS["chip"] == 8
     assert SHAPE_COMPONENT_DEFAULTS["dialog"] == 28
-    assert SHAPE_COMPONENT_DEFAULTS["card"] == 12
+    # Expressive：卡片为 rest/active 双形态（medium ↔ largeIncreased）
+    assert SHAPE_COMPONENT_DEFAULTS["card"] == ["medium", "largeIncreased"]
+    assert SHAPE_COMPONENT_DEFAULTS["fab"] == "large"
     assert SHAPE_COMPONENT_DEFAULTS["button_pressed"] == [8, 8, 12, 16, 16]
 
 

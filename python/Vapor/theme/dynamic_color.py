@@ -17,6 +17,7 @@ __all__ = [
     "seed_to_scheme",
     "hct_from_argb",
     "argb_from_hct",
+    "system_seed",
 ]
 
 # 错误色保持静态语义色，不随种子变化；浅/深主题各自取 tone。
@@ -150,5 +151,34 @@ def seed_to_scheme(seed: int, dark: bool = False, contrast="standard") -> Theme:
         hue, chroma = palettes[key]
         colors[role] = _tone(round(hue, 6), round(chroma, 6), float(tone))
 
+    # M3 Expressive 固定强调色族（add-on）：跨明暗保持同一 tone，这是 "Fixed"
+    # 的语义（在浅/深主题下都呈现相同的强调容器色）。可选，不占用 26 个标准角色。
+    for family, fam in (("primary", "Primary"), ("secondary", "Secondary"),
+                        ("tertiary", "Tertiary")):
+        hue, chroma = palettes[family]
+        h, c = round(hue, 6), round(chroma, 6)
+        colors[f"{family}Fixed"] = _tone(h, c, 90)
+        colors[f"{family}FixedDim"] = _tone(h, c, 80)
+        colors[f"on{fam}Fixed"] = _tone(h, c, 10)
+        colors[f"on{fam}FixedVariant"] = _tone(h, c, 30)
+
     mode = "dark" if dark else "light"
     return Theme(colors, contrast=level.value, name=f"dynamic-{seed & 0xFFFFFFFF:08X}-{mode}-{level.value}")
+
+
+def system_seed(default: int = 0xFF6750A4) -> int:
+    """系统壁纸取色钩子。
+
+    宿主（Android 侧，文档 5 / 示例层）可把系统取色结果写入 ``VAPOR_SYSTEM_SEED``
+    （ARGB 十六进制，如 ``0xFF6750A4``）；未提供时回退 ``default``。本函数只做
+    轻量读取，不依赖任何平台 API。
+    """
+    import os
+
+    raw = os.environ.get("VAPOR_SYSTEM_SEED", "").strip()
+    if raw:
+        try:
+            return int(raw, 16) & 0xFFFFFFFF
+        except ValueError:
+            pass
+    return int(default) & 0xFFFFFFFF

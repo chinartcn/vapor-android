@@ -22,6 +22,7 @@ from typing import Callable
 __all__ = [
     "SPRING", "EASING", "DURATION",
     "spring", "cubic_bezier", "reduced_motion",
+    "EMPHASIZED_SPRING", "SPATIAL_SPRING", "HERO_SPRING",
 ]
 
 # ---- spring: md.sys.motion.spring.{speed}.{type} ----
@@ -47,6 +48,12 @@ SPRING: dict[str, dict[str, dict[str, float]]] = {
 
 _SPEEDS = ("fast", "default", "slow")
 _KINDS = {"spatial": "Spatial", "effects": "Effects"}
+
+# M3 Expressive 常用动效语义别名：直接解包给 ``spring(*ALIAS)``。
+# 第三段必须是 ``spatial`` / ``effects``（本模块 spring 的合法 kind），不引入新物理参数。
+EMPHASIZED_SPRING = ("expressive", "default", "spatial")
+SPATIAL_SPRING = ("expressive", "fast", "spatial")
+HERO_SPRING = ("expressive", "slow", "spatial")
 
 
 def spring(scheme: str, speed: str, kind: str) -> Callable[[float], float]:
