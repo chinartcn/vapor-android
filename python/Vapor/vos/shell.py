@@ -2,19 +2,25 @@
 
 from __future__ import annotations
 
+import logging
+
 from .. import core
 from ..ui import Component
 from ..theme import current_theme
 from ..ui.renderer import queue_dirty
 
+_log = logging.getLogger("vapor.vos.shell")
+
 try:  # 文档 2（系统 Chrome）
     from .chrome import MdStatusBar as _MdStatusBar
-except Exception:  # pragma: no cover - 文档 2 未合入时使用本地骨架
+except Exception as exc:  # pragma: no cover - 文档 2 未合入时使用本地骨架
+    _log.warning("MdStatusBar 导入失败，降级为骨架: %r", exc)
     _MdStatusBar = None
 
 try:  # 文档 3（桌面/手势导航）
     from .launcher import MdGestureNav as _MdGestureNav
-except Exception:  # pragma: no cover
+except Exception as exc:  # pragma: no cover
+    _log.warning("MdGestureNav 导入失败，降级为骨架: %r", exc)
     _MdGestureNav = None
 
 try:  # 文档 1（中文装配）
@@ -62,9 +68,21 @@ class VaporShell(Component):
     @staticmethod
     def setup(props, ctx):
         state = {"route": core.ref(str(props.get("initial_route") or "home")),
-                 "navigate": None}
+                 "navigate": None, "_route_effect": None}
         core.provide(_STATE_KEY, state)
         ctx.on_mounted(lambda: _ensure_cjk())
+
+        def _stop_route_effect():
+            # 路由 effect 在 build 中创建；这里在卸载时统一 stop，避免裸 effect
+            # 脱离 dispose 管理后仍被外部改写 route 触发、向已销毁子树追加节点泄漏。
+            eff = state.get("_route_effect")
+            if eff is not None:
+                try:
+                    eff.stop()
+                except Exception:
+                    _log.debug("停止路由 effect 失败", exc_info=True)
+
+        ctx.on_cleanup(_stop_route_effect)
         return {}
 
     @staticmethod
@@ -72,6 +90,7 @@ class VaporShell(Component):
         state = core.inject(_STATE_KEY, None) or {
             "route": core.ref(str(props.get("initial_route") or "home")),
             "navigate": None,
+            "_route_effect": None,
         }
 
         root = r.element("view", {
@@ -115,7 +134,8 @@ class VaporShell(Component):
                 if box.w > 0 and box.h > 0:
                     queue_dirty(box.x, box.y, box.w, box.h)
 
-        core.effect(render_route)
+        # 托管到 state，由 setup 注册的 on_cleanup 在卸载时 stop（见 setup）。
+        state["_route_effect"] = core.effect(render_route)
 
         root.props["_state"] = state
         root.props["_content"] = content
@@ -142,7 +162,7 @@ def _status_bar(r):
         try:
             return _MdStatusBar.instantiate(r, {}, {})
         except Exception:
-            pass
+            _log.exception("MdStatusBar 实例化失败，降级为假状态栏")
     bar = r.element("view", {
         "dir": "row", "align": "center", "justify": "space-between",
         "w": "100%", "h": 28, "pad": 12,
@@ -164,7 +184,7 @@ def _gesture_nav(r):
         try:
             return _MdGestureNav.instantiate(r, {}, {})
         except Exception:
-            pass
+            _log.exception("MdGestureNav 实例化失败，降级为假手势条")
     bar = r.element("view", {
         "dir": "row", "align": "center", "justify": "center",
         "w": "100%", "h": 24,

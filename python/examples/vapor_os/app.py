@@ -7,10 +7,13 @@ Shell → mount」的顺序组装出可运行 App。所有对已落地能力的�
 
 from __future__ import annotations
 
+import logging
 import os
 import threading
 
 __all__ = ["build_app", "install_all"]
+
+_log = logging.getLogger("vapor.os")
 
 _READY = False
 
@@ -59,13 +62,16 @@ def install_all() -> None:
         return
     from Vapor import md3, vos
 
-    for fn in (md3.install, vos.install):
+    # 拆成 md3 / vos 各自独立：一个失败不影响另一个，且记录异常来源；
+    # 只有全部成功才置 _READY，失败时保持 False 允许后续重试。
+    ok = True
+    for name, fn in (("md3", md3.install), ("vos", vos.install)):
         try:
             fn()
         except Exception:
-            # 组件名已注册（如其他用例先行装配）时忽略，保证演示仍可启动。
-            pass
-    _READY = True
+            _log.exception("provider install 失败: %s", name)
+            ok = False
+    _READY = ok
 
 
 def _resolve_theme(seed, dark: bool):
