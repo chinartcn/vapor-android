@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import json
+
 from .. import core
 from ..ui import Component
 from ..ui.renderer import queue_dirty
@@ -21,6 +23,11 @@ __all__ = [
     "MdClockApp",
     "MdGalleryApp",
     "MdCalculatorApp",
+    "MdNotesApp",
+    "MdMessagesApp",
+    "MdMessageDetailApp",
+    "MdHealthApp",
+    "MdCalendarApp",
     "COMPONENTS",
     "manifest",
     "register",
@@ -30,6 +37,11 @@ _SETTINGS_KEY = "vapor.vos.apps.settings"
 _CLOCK_KEY = "vapor.vos.apps.clock"
 _GALLERY_KEY = "vapor.vos.apps.gallery"
 _CALC_KEY = "vapor.vos.apps.calculator"
+_NOTES_KEY = "vapor.vos.apps.notes"
+_HEALTH_KEY = "vapor.vos.apps.health"
+_CALENDAR_KEY = "vapor.vos.apps.calendar"
+
+_NOTES_PREF = "vapor_notes"
 
 
 # ---------------------------------------------------------------------------
@@ -572,7 +584,382 @@ def _format(value: float) -> str:
     return f"{value:.6f}".rstrip("0").rstrip(".")
 
 
-COMPONENTS = [MdSettingsApp, MdClockApp, MdGalleryApp, MdCalculatorApp]
+# ---------------------------------------------------------------------------
+# 通用：返回上一页 / 可点击卡片行
+# ---------------------------------------------------------------------------
+
+def _go_back(_ev=None):
+    """应用内返回：优先复用框架 Navigator.pop（与系统返回键同一路径）。"""
+    from ..ui.navigation import _resolve_navigator
+    nav = _resolve_navigator()
+    if nav is not None and nav.depth > 1:
+        nav.pop()
+        return True
+    return False
+
+
+def _header(r, title, back=False):
+    if back:
+        return r.component_node("MdTopAppBar", {
+            "title": title, "variant": "small", "show_back": True,
+            "on_back": lambda _ev=None: _go_back(),
+        }, {})
+    return _top_bar(r, title, "small")
+
+
+def _clickable(r, bg_role="surfaceContainerHigh", radius=None, h=None, pad=None):
+    """构建一个带 ripple 的可点击卡片容器。"""
+    if radius is None:
+        radius = float(shape_for("card", "rest"))
+    props = {"dir": "row", "align": "center", "w": "100%", "radius": radius,
+             "gap": 12}
+    if h is not None:
+        props["h"] = h
+    props["pad"] = pad if pad is not None else 14
+    node = r.element("view", props)
+    r.bind_attr(node, "bg", lambda: theme_color(bg_role))
+    attach_ripple(node, theme_color("onSurface"), 0.08)
+    return node
+
+
+# ---------------------------------------------------------------------------
+# 记事本（真实持久化：Prefs 存 JSON）
+# ---------------------------------------------------------------------------
+
+def _notes_prefs():
+    from ..sdk import Prefs
+    return Prefs()
+
+
+def _load_notes() -> list[dict]:
+    try:
+        raw = _notes_prefs().get_string(_NOTES_PREF, "[]")
+        data = json.loads(raw) if raw else []
+        if isinstance(data, list):
+            return [n for n in data if isinstance(n, dict)]
+    except Exception:
+        pass
+    return []
+
+
+def _save_notes(notes) -> None:
+    try:
+        _notes_prefs().put_string(_NOTES_PREF, json.dumps(notes, ensure_ascii=False))
+    except Exception:
+        pass
+
+
+class MdNotesApp(Component):
+    """记事本：新建/删除笔记，写入 Prefs，重开后仍在。"""
+
+    name = "MdNotesApp"
+    props = {"on_open": None}
+
+    @staticmethod
+    def setup(props, ctx):
+        state = {"notes": core.ref(_load_notes())}
+        core.provide(_NOTES_KEY, state)
+        return {}
+
+    @staticmethod
+    def build(r, props, slots):
+        state = _state_or(_NOTES_KEY)
+        root = _app_root(r)
+        root.add(_header(r, "记事本"))
+
+        content = r.element("view", {
+            "dir": "column", "w": "100%", "gap": get_spacing("s"), "pad": 16,
+        })
+        content.add(r.component_node("MdButton", {
+            "label": "新建笔记", "variant": "tonal",
+            "on_click": lambda _ev=None: _add_note(state),
+        }, {}))
+
+        list_frag = r.fragment()
+
+        def build_list():
+            box = r.element("view", {"dir": "column", "w": "100%",
+                                     "gap": get_spacing("s")})
+            notes = state["notes"].value or []
+            if not notes:
+                box.add(_label(r, lambda: "还没有笔记，点上方新建", "bodyMedium",
+                               "onSurfaceVariant"))
+            for index, note in enumerate(notes):
+                row = _clickable(r)
+                text_col = r.element("view", {"dir": "column", "grow": 1, "gap": 2})
+                text_col.add(_label(r, lambda n=note: str(n.get("title", "笔记")),
+                                    "titleMedium", "onSurface"))
+                text_col.add(_label(r, lambda n=note: str(n.get("body", "")),
+                                    "bodySmall", "onSurfaceVariant"))
+                row.add(text_col)
+                delete = _label(r, lambda: "删除", "labelMedium", "error")
+                r.on(delete, "click",
+                     lambda _ev=None, i=index: _remove_note(state, i))
+                row.add(delete)
+                box.add(row)
+            return [box]
+
+        r.bind_if(list_frag, [(lambda: True, build_list)])
+        content.add(list_frag)
+        root.add(_scroll(r, content))
+        return [root]
+
+
+def _add_note(state):
+    notes = list(state["notes"].value or [])
+    notes.insert(0, {
+        "title": f"笔记 {len(notes) + 1}",
+        "body": "新建的笔记会保存在本地。",
+    })
+    state["notes"].value = notes
+    _save_notes(notes)
+
+
+def _remove_note(state, index):
+    notes = list(state["notes"].value or [])
+    if 0 <= index < len(notes):
+        notes.pop(index)
+        state["notes"].value = notes
+        _save_notes(notes)
+
+
+# ---------------------------------------------------------------------------
+# 信息（列表 → 独立路由详情，验证返回栈）
+# ---------------------------------------------------------------------------
+
+_MESSAGES = [
+    {"id": "m1", "name": "小林", "preview": "晚上的演示准备好了吗？", "unread": 2},
+    {"id": "m2", "name": "产品组", "preview": "10:30 产品评审 · 会议室 A", "unread": 1},
+    {"id": "m3", "name": "Vapor", "preview": "Vapor OS 1.0 已可安装", "unread": 0},
+    {"id": "m4", "name": "妈妈", "preview": "周末回家吃饭吗？", "unread": 3},
+]
+
+_MESSAGE_BODIES = {
+    "m1": ["晚上的演示准备好了吗？", "图表我放到第三页了。", "收到，那就这样定。"],
+    "m2": ["10:30 产品评审 · 会议室 A", "记得带上最新的原型。"],
+    "m3": ["Vapor OS 1.0 已可安装", "本次更新优化了动效与存储。"],
+    "m4": ["周末回家吃饭吗？", "给你做你最爱吃的。"],
+}
+
+
+class MdMessagesApp(Component):
+    """信息：会话列表，点进详情走全局路由（返回键逐层退回）。"""
+
+    name = "MdMessagesApp"
+    props = {"on_open": None}
+
+    @staticmethod
+    def build(r, props, slots):
+        root = _app_root(r)
+        root.add(_header(r, "信息"))
+
+        content = r.element("view", {
+            "dir": "column", "w": "100%", "gap": get_spacing("s"), "pad": 16,
+        })
+
+        def open_detail(msg_id):
+            callback = props.get("on_open")
+            if callable(callback):
+                callback("message_detail", {"id": msg_id})
+
+        for msg in _MESSAGES:
+            row = _clickable(r)
+            row.add(r.element("view", {"w": 40, "h": 40, "radius": 20,
+                                       "bg": theme_color("primaryContainer")}))
+            col = r.element("view", {"dir": "column", "grow": 1, "gap": 2})
+            col.add(_label(r, lambda m=msg: str(m["name"]), "titleMedium", "onSurface"))
+            col.add(_label(r, lambda m=msg: str(m["preview"]), "bodySmall",
+                           "onSurfaceVariant"))
+            row.add(col)
+            unread = int(msg.get("unread", 0))
+            if unread:
+                badge = r.element("view", {"w": 20, "h": 20, "radius": 10,
+                                           "align": "center", "justify": "center",
+                                           "bg": theme_color("primary")})
+                badge.add(_label(r, lambda: str(unread), "labelSmall", "onPrimary"))
+                row.add(badge)
+            r.on(row, "click", lambda _ev=None, mid=msg["id"]: open_detail(mid))
+            content.add(row)
+
+        root.add(_scroll(r, content))
+        return [root]
+
+
+class MdMessageDetailApp(Component):
+    """信息详情：气泡会话，顶部返回按钮走 Navigator.pop。"""
+
+    name = "MdMessageDetailApp"
+    props = {"id": None, "on_open": None}
+
+    @staticmethod
+    def build(r, props, slots):
+        msg_id = str(props.get("id") or "m1")
+        name = next((m["name"] for m in _MESSAGES if m["id"] == msg_id), "会话")
+        root = _app_root(r)
+        root.add(_header(r, name, back=True))
+
+        content = r.element("view", {
+            "dir": "column", "w": "100%", "gap": get_spacing("s"), "pad": 16,
+        })
+        for line in _MESSAGE_BODIES.get(msg_id, ["你好"]):
+            bubble = r.element("view", {
+                "dir": "row", "w": "100%", "align": "start",
+            })
+            card = r.element("view", {
+                "radius": float(shape_for("large", "rest")),
+                "pad": 12, "bg": theme_color("surfaceContainerHigh"),
+            })
+            card.add(_label(r, lambda t=line: str(t), "bodyLarge", "onSurface"))
+            bubble.add(card)
+            content.add(bubble)
+
+        root.add(_scroll(r, content))
+        return [root]
+
+
+# ---------------------------------------------------------------------------
+# 健康检查（真实数据模型 + 切换反馈）
+# ---------------------------------------------------------------------------
+
+_HEALTH_DAY = {"steps": "6,240", "heart": "72", "sleep": "7.5 h"}
+_HEALTH_WEEK = {"steps": "43,800", "heart": "71", "sleep": "7.2 h"}
+
+
+class MdHealthApp(Component):
+    """健康：日/周切换的步数、心率、睡眠数据卡 + 进度可视化。"""
+
+    name = "MdHealthApp"
+    props = {"on_open": None}
+
+    @staticmethod
+    def setup(props, ctx):
+        state = {"range": core.ref("day")}
+        core.provide(_HEALTH_KEY, state)
+        return {}
+
+    @staticmethod
+    def build(r, props, slots):
+        state = _state_or(_HEALTH_KEY)
+        data = lambda: _HEALTH_DAY if state["range"].value == "day" else _HEALTH_WEEK
+        root = _app_root(r)
+        root.add(_header(r, "健康"))
+
+        content = r.element("view", {"dir": "column", "w": "100%",
+                                     "gap": get_spacing("m"), "pad": 16})
+
+        toggle = r.element("view", {"dir": "row", "w": "100%", "gap": 8})
+        for key, text in (("day", "今天"), ("week", "本周")):
+            btn = r.component_node("MdButton", {
+                "label": text, "variant": "tonal",
+                "on_click": lambda _ev=None, k=key: _set_ref(state["range"], k),
+            }, {})
+            toggle.add(btn)
+        content.add(toggle)
+
+        hero = r.element("view", {"dir": "column", "w": "100%", "gap": 6,
+                                  "pad": 16, "radius": float(shape_for("card", "rest"))})
+        r.bind_attr(hero, "bg", lambda: theme_color("primaryContainer"))
+        hero.add(_label(r, lambda: "步数", "labelLarge", "onPrimaryContainer"))
+        hero.add(_label(r, lambda: str(data()["steps"]), "displaySmall",
+                        "onPrimaryContainer"))
+        bar = r.component_node("MdProgressIndicator", {
+            "kind": "linear", "determinate": True, "value": 0.62,
+        }, {})
+        hero.add(bar)
+        content.add(hero)
+
+        for title, key, role in (("心率", "heart", "tertiaryContainer"),
+                                 ("睡眠", "sleep", "secondaryContainer")):
+            row = r.element("view", {"dir": "column", "w": "100%", "gap": 4,
+                                     "pad": 16,
+                                     "radius": float(shape_for("card", "rest"))})
+            r.bind_attr(row, "bg", lambda rr=role: theme_color(rr))
+            row.add(_label(r, lambda t=title: t, "labelLarge",
+                           "onSurfaceVariant"))
+            row.add(_label(r, lambda k=key: str(data()[k]), "headlineMedium",
+                           "onSurface"))
+            content.add(row)
+
+        root.add(_scroll(r, content))
+        return [root]
+
+
+# ---------------------------------------------------------------------------
+# 日历（月视图网格 + 选中态）
+# ---------------------------------------------------------------------------
+
+_CAL_MONTH = "2026 年 12 月"
+_CAL_FIRST_WEEKDAY = 1   # 周二为一号前的空位数（0=周一）
+_CAL_DAYS = 31
+
+
+class MdCalendarApp(Component):
+    """日历：月视图网格，点选日期高亮。"""
+
+    name = "MdCalendarApp"
+    props = {"on_open": None}
+
+    @staticmethod
+    def setup(props, ctx):
+        state = {"selected": core.ref(1)}
+        core.provide(_CALENDAR_KEY, state)
+        return {}
+
+    @staticmethod
+    def build(r, props, slots):
+        state = _state_or(_CALENDAR_KEY)
+        root = _app_root(r)
+        root.add(_header(r, "日历"))
+
+        content = r.element("view", {"dir": "column", "w": "100%",
+                                     "gap": get_spacing("s"), "pad": 16})
+        content.add(_label(r, lambda: _CAL_MONTH, "titleLarge", "onSurface"))
+
+        week = r.element("view", {"dir": "row", "w": "100%"})
+        for name in ("一", "二", "三", "四", "五", "六", "日"):
+            cell = r.element("view", {"grow": 1, "align": "center", "h": 28})
+            cell.add(_label(r, lambda n=name: n, "labelSmall", "onSurfaceVariant"))
+            week.add(cell)
+        content.add(week)
+
+        # 6 行 × 7 列，首周用空位对齐。
+        day = 1
+        for _row in range(6):
+            row = r.element("view", {"dir": "row", "w": "100%"})
+            for col in range(7):
+                if (_row == 0 and col < _CAL_FIRST_WEEKDAY) or day > _CAL_DAYS:
+                    cell = r.element("view", {"grow": 1, "h": 44})
+                else:
+                    number = day
+                    day += 1
+                    cell = _day_cell(r, state, number)
+                row.add(cell)
+            content.add(row)
+
+        root.add(_scroll(r, content))
+        return [root]
+
+
+def _day_cell(r, state, number):
+    cell = r.element("view", {"grow": 1, "h": 44, "radius": 22,
+                              "align": "center", "justify": "center"})
+    r.bind_attr(cell, "bg", lambda n=number: (
+        theme_color("primary") if state["selected"].value == n
+        else theme_color("surface")))
+    label = r.text(str(number))
+    spec = type_style("bodyMedium", lang="zh")
+    label.props["size"] = spec["fontSize"]
+    r.bind_attr(label, "color", lambda n=number: theme_color(
+        "onPrimary" if state["selected"].value == n else "onSurface"))
+    cell.add(label)
+    r.on(cell, "click", lambda _ev=None, n=number: _set_ref(state["selected"], n))
+    return cell
+
+
+COMPONENTS = [
+    MdSettingsApp, MdClockApp, MdGalleryApp, MdCalculatorApp,
+    MdNotesApp, MdMessagesApp, MdMessageDetailApp, MdHealthApp, MdCalendarApp,
+]
 
 
 def manifest():

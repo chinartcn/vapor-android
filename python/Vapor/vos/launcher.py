@@ -81,6 +81,15 @@ def _morph_shape(canvas, box, morph, color):
                           morph.radius(min(box.w, box.h)), color)
 
 
+def _vibrate_tap(ms=8):
+    """图标按压轻震；无 JNI / 桌面环境静默跳过。"""
+    try:
+        from ..sdk import Vibrator
+        Vibrator.vibrate(ms)
+    except Exception:
+        pass
+
+
 # ---------------------------------------------------------------------------
 # 3.1 锁屏
 # ---------------------------------------------------------------------------
@@ -222,9 +231,14 @@ class MdAppIcon(Component):
             return theme_color("primary")
 
         def paint(canvas, box):
-            _morph_shape(canvas, box, morph, container_color())
-            paint_state_layer(canvas, tile, props, box, morph.radius, content_color())
+            if box.w <= 0 or box.h <= 0:
+                return
+            radius = morph.radius(min(box.w, box.h))
+            canvas.round_rect(box.x, box.y, box.w, box.h, radius, container_color())
+            paint_state_layer(canvas, tile, props, box, radius, content_color())
             paint_ripple(canvas, tile, box)
+            if morph.active:
+                queue_dirty(box.x, box.y, box.w, box.h)
 
         tile.props["paint"] = paint
 
@@ -246,6 +260,7 @@ class MdAppIcon(Component):
 
         def on_press(_ev):
             morph.press()
+            _vibrate_tap()
             box = getattr(tile, "box", None)
             if box is not None and box.w > 0:
                 queue_dirty(box.x, box.y, box.w, box.h)

@@ -13,8 +13,13 @@ from Vapor import core
 from Vapor.ui import Component
 from Vapor.vos.apps import (
     MdCalculatorApp,
+    MdCalendarApp,
     MdClockApp,
     MdGalleryApp,
+    MdHealthApp,
+    MdMessageDetailApp,
+    MdMessagesApp,
+    MdNotesApp,
     MdSettingsApp,
 )
 
@@ -45,6 +50,10 @@ def sample_apps() -> list[dict]:
         {"label": "时钟", "icon": "clock", "route": "clock"},
         {"label": "相册", "icon": "gallery", "route": "gallery"},
         {"label": "计算器", "icon": "calculator", "route": "calculator"},
+        {"label": "记事本", "icon": "note", "route": "notes"},
+        {"label": "信息", "icon": "message", "route": "messages"},
+        {"label": "健康", "icon": "health", "route": "health"},
+        {"label": "日历", "icon": "calendar", "route": "calendar"},
         {"label": "通知", "icon": "shade", "route": "shade"},
         {"label": "锁屏", "icon": "lock", "route": "lock"},
         {"label": "最近任务", "icon": "recents", "route": "recents"},
@@ -213,6 +222,11 @@ def build_routes() -> dict[str, object]:
         "clock": _isolated(MdClockApp),
         "gallery": _isolated(MdGalleryApp),
         "calculator": _isolated(MdCalculatorApp),
+        "notes": _isolated(MdNotesApp),
+        "messages": _isolated(MdMessagesApp),
+        "message_detail": _isolated(MdMessageDetailApp),
+        "health": _isolated(MdHealthApp),
+        "calendar": _isolated(MdCalendarApp),
         "shade": _isolated(ShadeScreen),
         "lock": _isolated(LockScreenScene),
         "recents": _isolated(RecentsScreen),

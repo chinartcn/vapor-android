@@ -22,7 +22,8 @@ from examples.vapor_os import data  # noqa: E402
 from examples.vapor_os.screens.home import HomeScreen  # noqa: E402
 
 _EXPECTED = ("home", "settings", "clock", "gallery",
-             "calculator", "shade", "lock", "recents")
+             "calculator", "shade", "lock", "recents",
+             "notes", "messages", "message_detail", "health", "calendar")
 
 
 @pytest.fixture(autouse=True)

@@ -369,4 +369,8 @@ ICONS = {
     "heart": '<svg viewBox="0 0 24 24"><path d="M12 21 C6 16 2 12.5 2 8.5 A4.5 4.5 0 0 1 12 7 A4.5 4.5 0 0 1 22 8.5 C22 12.5 18 16 12 21 Z"/></svg>',
     "plus": '<svg viewBox="0 0 24 24"><path d="M12 4 V20 M4 12 H20" fill="none" stroke="black" stroke-width="2"/></svg>',
     "phone": '<svg viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2"/><rect x="10" y="18" width="4" height="2" fill="white"/></svg>',
+    "note": '<svg viewBox="0 0 24 24"><path d="M5 3 H15 L19 7 V21 H5 Z M15 3 V7 H19" fill="none" stroke="black" stroke-width="1.8"/><path d="M8 12 H16 M8 16 H16" fill="none" stroke="black" stroke-width="1.6"/></svg>',
+    "message": '<svg viewBox="0 0 24 24"><path d="M3 4 H21 V16 H8 L4 20 V16 H3 Z" fill="none" stroke="black" stroke-width="1.8"/></svg>',
+    "health": '<svg viewBox="0 0 24 24"><path d="M2 12 H6 L9 5 L13 19 L16 12 H22" fill="none" stroke="black" stroke-width="1.8"/></svg>',
+    "calendar": '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2" fill="none" stroke="black" stroke-width="1.8"/><path d="M3 9 H21 M7 3 V7 M17 3 V7" fill="none" stroke="black" stroke-width="1.8"/></svg>',
 }

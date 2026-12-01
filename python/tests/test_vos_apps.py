@@ -50,7 +50,11 @@ def fire(node, event, ev=None):
 
 def test_four_apps_manifest():
     names = [c.name for c in apps.COMPONENTS]
-    assert names == ["MdSettingsApp", "MdClockApp", "MdGalleryApp", "MdCalculatorApp"]
+    assert names == [
+        "MdSettingsApp", "MdClockApp", "MdGalleryApp", "MdCalculatorApp",
+        "MdNotesApp", "MdMessagesApp", "MdMessageDetailApp",
+        "MdHealthApp", "MdCalendarApp",
+    ]
     assert all(name.startswith("Md") for name in names)
     assert len(names) == len(set(names))
     for name in names:
