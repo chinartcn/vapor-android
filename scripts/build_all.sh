@@ -216,13 +216,17 @@ if [ "${VAPOR_STATIC_PYTHON:-0}" = "1" ]; then
   command -v patchelf >/dev/null 2>&1 || { echo "[FATAL] patchelf 不可用" >&2; exit 1; }
 
   rewrite_needed() {
-    local d="$1" n=0 f
+    local d="$1" n=0 f needed
     [ -d "$d" ] || return 0
     while IFS= read -r f; do
-      if patchelf --print-needed "$f" 2>/dev/null | grep -qx "libpython3.15.so"; then
-        patchelf --replace-needed libpython3.15.so libvapor.so "$f"
-        n=$((n + 1))
-      fi
+      # 不要用 `patchelf ... | grep -q`：grep -q 命中即退出会让 patchelf 收到 SIGPIPE，
+      # 在 set -o pipefail 下整条管道返回非零，if 会误判为“无匹配”而跳过改写（时有时无）。
+      needed="$(patchelf --print-needed "$f" 2>/dev/null || true)"
+      case "$needed" in
+        *libpython3.15.so*)
+          patchelf --replace-needed libpython3.15.so libvapor.so "$f" && n=$((n + 1))
+          ;;
+      esac
     done < <(find "$d" -type f -name '*.so')
     echo "[static] $(basename "$d"): 改写 $n 个 .so"
   }
