@@ -686,15 +686,25 @@ mod presenter {
                 let frame = {
                     let (m, cv) = cell();
                     let mut st = m.lock().unwrap();
-                    while st.pending.is_none() && !st.stop {
-                        st = cv.wait(st).unwrap();
-                    }
-                    if st.stop {
-                        return;
-                    }
-                    match st.pending.take() {
-                        Some(f) => f,
-                        None => continue,
+                    loop {
+                        if st.stop {
+                            return;
+                        }
+                        if let Some(f) = st.pending.take() {
+                            break f;
+                        }
+                        // 带超时等待：UI 静止时没有待上屏帧，但仍要周期打心跳，
+                        // 否则看护会把「空闲不重绘」误判成渲染线程卡死（超时弹日志页）。
+                        let (g, res) = cv
+                            .wait_timeout(st, std::time::Duration::from_millis(500))
+                            .unwrap();
+                        st = g;
+                        if res.timed_out() && st.pending.is_none() {
+                            // 先释放锁再打点，避免与发布帧的锁竞争；随后重新加锁继续等。
+                            drop(st);
+                            vapor_state::watchdog::beat();
+                            st = m.lock().unwrap();
+                        }
                     }
                 };
                 // 上屏在渲染线程：只锁 GL_STATE（仅本线程与 init/destroy 触碰，几乎无竞争）。
