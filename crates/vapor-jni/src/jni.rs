@@ -490,6 +490,21 @@ unsafe fn dispatch(env: *mut c_void, op: &str, req: &Value) -> Result<Value, Str
                 } else {
                     resolve_class(env, req)?
                 }
+            } else if static_ {
+                // 静态调用：target 通常是 find_class 得到的 **jclass 句柄**，此时必须把它
+                // 直接当作 class 使用；若走 resolve_class 的 GetObjectClass 会得到
+                // java.lang.Class 镜像类，GetStaticMethodID 必然抛 NoSuchMethodError。
+                if let Some(ch) = req.get("class_handle").and_then(Value::as_i64) {
+                    let h = get_handle_kind(ch, &[HandleKind::Obj])?;
+                    (h.ptr as *mut c_void, false)
+                } else if let Some(name) = s(req, "class") {
+                    (find_class(env, &name)?, true)
+                } else if let Some(t) = req.get("target").and_then(Value::as_i64) {
+                    let h = get_handle_kind(t, &[HandleKind::Obj])?;
+                    (h.ptr as *mut c_void, false)
+                } else {
+                    return Err("静态调用缺少 class / class_handle / target".into());
+                }
             } else {
                 resolve_class(env, req)?
             };
@@ -561,14 +576,26 @@ unsafe fn dispatch(env: *mut c_void, op: &str, req: &Value) -> Result<Value, Str
                 del(env, class);
             }
             if let Some(e) = check_exception(env) {
-                return Err(e);
+                // 带上方法名/签名，避免统一的「JNI 调用抛出异常」无从定位。
+                let nm = s(req, "name").unwrap_or_default();
+                return Err(format!("{e}（{}{}）", nm, sig));
             }
             Ok(wrap_result(env, rt, raw, obj, &sig))
         }
         "new_object" => {
-            let name = s(req, "class").ok_or("缺少 class")?;
             let sig = s(req, "sig").unwrap_or_else(|| "()V".into());
-            let class = find_class(env, &name)?;
+            // class 可为类名、class_handle，或 target（find_class 得到的 jclass 句柄）。
+            let (class, class_local) = if let Some(name) = s(req, "class") {
+                (find_class(env, &name)?, true)
+            } else if let Some(ch) = req.get("class_handle").and_then(Value::as_i64) {
+                let h = get_handle_kind(ch, &[HandleKind::Obj])?;
+                (h.ptr as *mut c_void, false)
+            } else if let Some(t) = req.get("target").and_then(Value::as_i64) {
+                let h = get_handle_kind(t, &[HandleKind::Obj])?;
+                (h.ptr as *mut c_void, false)
+            } else {
+                return Err("new_object 缺少 class / class_handle / target".into());
+            };
             let init = get_method(env, class, "<init>", &sig, false)?;
             let mut temps = Vec::new();
             let args = build_args(env, req.get("args"), &mut temps)?;
@@ -576,7 +603,9 @@ unsafe fn dispatch(env: *mut c_void, op: &str, req: &Value) -> Result<Value, Str
             let obj = f(env, class, init, args.as_ptr());
             cleanup_temps(env, &temps);
             let del: DeleteLocalRefFn = cast(env_table(env).DeleteLocalRef);
-            del(env, class);
+            if class_local && !class.is_null() {
+                del(env, class);
+            }
             let exc = check_exception(env);
             if exc.is_some() || obj.is_null() {
                 return Err(exc.unwrap_or_else(|| "new_object 失败".into()));
