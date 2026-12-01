@@ -12,6 +12,7 @@ import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
+import android.net.Uri;
 import android.os.Bundle;
 import android.provider.MediaStore;
 import android.view.KeyEvent;
@@ -20,6 +21,8 @@ import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.WindowManager;
+
+import androidx.core.content.FileProvider;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -75,6 +78,12 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
 
     /** 拍照结果（RGBA 载荷，Base64 过桥）；consumePhoto 读取后清空。 */
     private static volatile byte[] pendingPhoto;
+
+    /** 拍照原图的临时输出文件（FileProvider 授权给相机写入）。 */
+    private static volatile File pendingPhotoFile;
+
+    /** 拍照原图最长边上限：足够清晰，又不会让 Base64 载荷过大。 */
+    private static final int PHOTO_MAX_SIDE = 1024;
 
     private static final int REQ_TAKE_PHOTO = 9001;
 
@@ -183,13 +192,31 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
         }
     }
 
-    /** 调起系统相机（缩略图回传）；必须在主线程 startActivityForResult。 */
+    /** 调起系统相机：优先 EXTRA_OUTPUT 拿原图，FileProvider 不可用时回退缩略图。 */
     public static void takePhoto() {
         final RendererActivity act = activity;
         if (act == null) return;
         act.runOnUiThread(() -> {
+            Intent take = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            File out = null;
             try {
-                Intent take = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+                File dir = new File(act.getCacheDir(), "photos");
+                if (!dir.exists()) dir.mkdirs();
+                out = File.createTempFile("photo_", ".jpg", dir);
+                Uri uri = FileProvider.getUriForFile(
+                        act, act.getPackageName() + ".fileprovider", out);
+                take.putExtra(MediaStore.EXTRA_OUTPUT, uri);
+                take.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                pendingPhotoFile = out;
+            } catch (Throwable t) {
+                // 包名被改写导致 authority 对不上等：退回缩略图模式，保证拍照可用。
+                android.util.Log.w("vapor", "拍照原图不可用，回退缩略图: " + t);
+                if (out != null) out.delete();
+                out = null;
+                pendingPhotoFile = null;
+            }
+            try {
                 act.startActivityForResult(take, REQ_TAKE_PHOTO);
             } catch (Throwable t) {
                 android.util.Log.w("vapor", "takePhoto 失败", t);
@@ -200,13 +227,50 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
     @Override
     protected void onActivityResult(int req, int result, Intent data) {
         super.onActivityResult(req, result, data);
-        if (req == REQ_TAKE_PHOTO && result == RESULT_OK && data != null) {
-            Bundle b = data.getExtras();
-            Bitmap bmp = (b == null) ? null : (Bitmap) b.get("data");
+        if (req != REQ_TAKE_PHOTO) return;
+        File out = pendingPhotoFile;
+        pendingPhotoFile = null;
+        try {
+            Bitmap bmp = null;
+            if (result == RESULT_OK) {
+                if (out != null && out.length() > 0) {
+                    bmp = decodePhotoFile(out);
+                }
+                if (bmp == null && data != null) {   // 回退：相机直接回传的缩略图
+                    Bundle b = data.getExtras();
+                    bmp = (b == null) ? null : (Bitmap) b.get("data");
+                }
+            }
             if (bmp != null) {
                 pendingPhoto = payload(bmp.getWidth(), bmp.getHeight(), bitmapToRgba(bmp));
             }
+        } catch (Throwable t) {
+            android.util.Log.w("vapor", "读取拍照结果失败", t);
+        } finally {
+            if (out != null) out.delete();
         }
+    }
+
+    /** 原图按 inSampleSize 采样解码后缩到 PHOTO_MAX_SIDE，避免整张进内存。 */
+    private static Bitmap decodePhotoFile(File file) {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+        int sample = 1;
+        int longSide = Math.max(bounds.outWidth, bounds.outHeight);
+        while (longSide / (sample * 2) >= PHOTO_MAX_SIDE) sample *= 2;
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inSampleSize = sample;
+        Bitmap bmp = BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
+        if (bmp == null) return null;
+        float s = Math.min(1f, (float) PHOTO_MAX_SIDE / Math.max(bmp.getWidth(), bmp.getHeight()));
+        if (s >= 1f) return bmp;
+        Bitmap scaled = Bitmap.createScaledBitmap(bmp,
+                Math.max(1, (int) (bmp.getWidth() * s)),
+                Math.max(1, (int) (bmp.getHeight() * s)), true);
+        if (scaled != bmp) bmp.recycle();
+        return scaled;
     }
 
     // ---- MediaPlayer 播放（文档4 区块，独立于上面的图片/网络桥）----
