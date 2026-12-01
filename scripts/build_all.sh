@@ -110,10 +110,46 @@ ASSETS_PY="$ASSETS/python"
 mkdir -p "$ASSETS_PY"
 rm -rf "$ASSETS_PY/rust" "$ASSETS_PY/site-packages"
 cp -r python/rust "$ASSETS_PY/"
+# 剔除仓库里可能残留的 __pycache__（含非 3.15 的 .pyc），避免打进 APK 且版本不符。
+find "$ASSETS_PY/rust" -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
 rm -rf "$ASSETS/app"
 mkdir -p "$ASSETS/app"
-# 默认示例换成 Showcase（页面栈/预设组件/自定义组件/权限演示）
-cp -r protocol/showcase/. "$ASSETS/app/"
+# 逻辑包选择：默认 Showcase；VAPOR_APP=vapor_os 则打包 Vapor OS 系统界面演示。
+APP_NAME="${VAPOR_APP:-showcase}"
+if [ "$APP_NAME" = "vapor_os" ]; then
+  echo "[app] Vapor OS 演示（python/examples/vapor_os）"
+  mkdir -p "$ASSETS/app/lib"
+  rm -rf "$ASSETS/app/lib/vapor_os"
+  cp -r python/examples/vapor_os "$ASSETS/app/lib/vapor_os"
+  # 去掉可能存在的 __pycache__，避免把宿主字节码打进 APK。
+  find "$ASSETS/app/lib/vapor_os" -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
+  cat > "$ASSETS/app/main.py" <<'PY'
+"""Vapor OS 逻辑包入口（宿主通过 vapor_py_run_file 执行）。"""
+from __future__ import annotations
+
+import os
+import sys
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_LIB = os.path.join(_HERE, "lib")
+if _LIB not in sys.path:
+    sys.path.insert(0, _LIB)
+
+from vapor_os.app import build_app  # noqa: E402
+
+
+def main() -> int:
+    build_app().run()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+PY
+else
+  echo "[app] Showcase（protocol/showcase）"
+  cp -r protocol/showcase/. "$ASSETS/app/"
+fi
 
 echo "========== [6/7] 打包 CPython 标准库（含 lib-dynload）+ PyO3 扩展 =========="
 # 定位某架构产物中的标准库目录（lib/python3.15，含 os.py）。
@@ -185,6 +221,8 @@ fi
 # 纯 Python 包放进 assets/python/site-packages；原生扩展按 ABI 分目录（Java 侧按机型拷贝）
 mkdir -p "$ASSETS_PY/site-packages"
 cp -r python/Vapor "$ASSETS_PY/site-packages/"
+# 剔除仓库里可能残留的 __pycache__（含非 3.15 的 .pyc），避免打进 APK 且版本不符。
+find "$ASSETS_PY/site-packages/Vapor" -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
 for abi in arm64-v8a armeabi-v7a; do
   rm -rf "$ASSETS_PY/pyext/$abi"
   mkdir -p "$ASSETS_PY/pyext/$abi"
