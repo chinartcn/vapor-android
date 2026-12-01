@@ -31,6 +31,19 @@ from . import _native
 
 _ui = _native.ui
 
+
+def _canvas_geometry(canvas):
+    """取画布的 (渲染缩放, 物理宽, 物理高)；兼容只有逻辑尺寸的旧画布。"""
+    scale = float(getattr(canvas, "scale", 1.0) or 1.0)
+    size = getattr(canvas, "physical_size", None)
+    if callable(size):
+        pw, ph = size()
+    elif size:
+        pw, ph = size
+    else:
+        pw, ph = canvas.width, canvas.height
+    return scale, int(pw), int(ph)
+
 __all__ = [
     "FontUnavailable", "Font", "FontStack", "available",
     "load", "load_bytes", "system_fonts", "default_font",
@@ -148,9 +161,13 @@ class Font:
     # -- 绘制 --
 
     def draw(self, canvas, text, x, y, color, size):
-        """把一行文本画进 Canvas；y 是行顶部。返回推进宽度。"""
-        return self.raw.draw(canvas.address, canvas.length, canvas.width, canvas.height,
-                             str(text), float(x), float(y), float(size), int(color))
+        """把一行文本画进 Canvas；y 是行顶部（逻辑像素）。返回推进宽度（逻辑）。"""
+        scale, pw, ph = _canvas_geometry(canvas)
+        adv = self.raw.draw(canvas.address, canvas.length, pw, ph,
+                            str(text), float(x) * scale, float(y) * scale,
+                            float(size) * scale, int(color))
+        # raw.draw 以物理 px 返回推进宽度，换算回逻辑像素供布局使用。
+        return adv / scale if scale > 0 else adv
 
     def __repr__(self):
         return f"Font({self.path}#{self.collection_index})"
@@ -187,8 +204,12 @@ class FontStack:
         return float(self.raw.coverage(str(text)))
 
     def draw(self, canvas, text, x, y, color, size):
-        return self.raw.draw(canvas.address, canvas.length, canvas.width, canvas.height,
-                             str(text), float(x), float(y), float(size), int(color))
+        scale, pw, ph = _canvas_geometry(canvas)
+        adv = self.raw.draw(canvas.address, canvas.length, pw, ph,
+                            str(text), float(x) * scale, float(y) * scale,
+                            float(size) * scale, int(color))
+        # raw.draw 以物理 px 返回推进宽度，换算回逻辑像素供布局使用。
+        return adv / scale if scale > 0 else adv
 
     def __len__(self):
         return len(self.fonts)

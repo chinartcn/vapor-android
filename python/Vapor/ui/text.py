@@ -98,7 +98,14 @@ def draw_text(canvas, s, x, y, c, size=16, scale=None):
         ledger.mark_rect(int(x), int(y), w, h)
         _TEXT_RENDERER(canvas, s, x, y, c, size)
         return
-    sc = int(scale) if scale else max(1, int(round(size / 7.0)))
+    disp = float(getattr(canvas, "scale", 1.0) or 1.0)
+    if scale:
+        sc = int(scale)
+    else:
+        # 目标物理格子 = size/7 * 渲染缩放；再换算回逻辑格子，
+        # 由 Canvas 内部统一乘回物理，避免与画布缩放重复叠加。
+        cell = max(1, int(round(float(size) / 7.0 * disp)))
+        sc = max(1, int(round(cell / disp))) if disp > 0 else cell
     cx = int(x)
     # 文本整体外接框（5x7 点阵，字距 6*sc）；先标记再绘制。
     ledger.mark_rect(cx, int(y), max(0, len(str(s)) * 6 * sc), 7 * sc)

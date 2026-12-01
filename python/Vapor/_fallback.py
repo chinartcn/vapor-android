@@ -336,12 +336,15 @@ def blend(c1, c2, t):
 # ---------------------------------------------------------------------------
 
 class Canvas:
-    def __init__(self, buf, width, height):
+    def __init__(self, buf, width, height, scale=1.0, physical_width=0, physical_height=0):
         if width <= 0 or height <= 0:
             raise ValueError("Canvas 宽高必须为正")
         self.buf = buf
         self._w = int(width)
         self._h = int(height)
+        self._scale = float(scale) if scale and scale > 0 else 1.0
+        self._pw = int(physical_width) if physical_width > 0 else max(1, int(round(self._w * self._scale)))
+        self._ph = int(physical_height) if physical_height > 0 else max(1, int(round(self._h * self._scale)))
 
     @property
     def width(self):
@@ -351,15 +354,40 @@ class Canvas:
     def height(self):
         return self._h
 
+    @property
+    def scale(self):
+        return self._scale
+
+    def physical_size(self):
+        return (self._pw, self._ph)
+
     def size(self):
         return (self._w, self._h)
 
-    # -- 底层 --
+    # -- 缩放辅助 --
 
-    def _put(self, x, y, color):
-        if x < 0 or y < 0 or x >= self._w or y >= self._h:
+    def _sp(self, v):
+        return int(round(v * self._scale))
+
+    def _srect(self, x, y, w, h):
+        if self._scale == 1.0:
+            return int(x), int(y), int(w), int(h)
+        x0, y0 = self._sp(x), self._sp(y)
+        x1, y1 = self._sp(x + w), self._sp(y + h)
+        sw, sh = x1 - x0, y1 - y0
+        if w > 0 and sw <= 0:
+            sw = 1
+        if h > 0 and sh <= 0:
+            sh = 1
+        return x0, y0, sw, sh
+
+    # -- 底层 --
+    # 坐标入参统一为逻辑像素；内部换算到物理后按物理步长写入。
+
+    def _put_px(self, x, y, color):
+        if x < 0 or y < 0 or x >= self._pw or y >= self._ph:
             return
-        i = (y * self._w + x) * 4
+        i = (y * self._pw + x) * 4
         r, g, b, a = (color >> 16) & 255, (color >> 8) & 255, color & 255, (color >> 24) & 255
         buf = self.buf
         if a == 255:
@@ -374,13 +402,17 @@ class Canvas:
             buf[i + 2] = (b * a + buf[i + 2] * ia) // 255
             buf[i + 3] = 255
 
+    def _put(self, x, y, color):
+        self._put_px(self._sp(x), self._sp(y), color)
+
     def pixel(self, x, y, color):
         self._put(int(x), int(y), color)
 
     def get_pixel(self, x, y):
-        if x < 0 or y < 0 or x >= self._w or y >= self._h:
+        x, y = self._sp(int(x)), self._sp(int(y))
+        if x < 0 or y < 0 or x >= self._pw or y >= self._ph:
             return 0
-        i = (y * self._w + x) * 4
+        i = (y * self._pw + x) * 4
         buf = self.buf
         return (buf[i + 3] << 24) | (buf[i] << 16) | (buf[i + 1] << 8) | buf[i + 2]
 
@@ -388,11 +420,11 @@ class Canvas:
         self.fill_rect(0, 0, self._w, self._h, color)
 
     def fill_rect(self, x, y, w, h, color):
-        x, y, w, h = int(x), int(y), int(w), int(h)
+        x, y, w, h = self._srect(int(x), int(y), int(w), int(h))
         if w <= 0 or h <= 0:
             return
         x0, y0 = max(0, x), max(0, y)
-        x1, y1 = min(self._w, x + w), min(self._h, y + h)
+        x1, y1 = min(self._pw, x + w), min(self._ph, y + h)
         if x0 >= x1 or y0 >= y1:
             return
         r, g, b, a = (color >> 16) & 255, (color >> 8) & 255, color & 255, (color >> 24) & 255
@@ -400,12 +432,12 @@ class Canvas:
         if a == 255:
             row = bytes((r, g, b, 255)) * (x1 - x0)
             for yy in range(y0, y1):
-                start = (yy * self._w + x0) * 4
+                start = (yy * self._pw + x0) * 4
                 buf[start:start + len(row)] = row
             return
         for yy in range(y0, y1):
             for xx in range(x0, x1):
-                self._put(xx, yy, color)
+                self._put_px(xx, yy, color)
 
     rect = fill_rect
 

@@ -125,12 +125,39 @@ pub fn to_logical(v: f32) -> f32 {
     if d > 0.0 { v / d } else { v }
 }
 
+/// 渲染缩放：逻辑坐标 -> 物理像素的倍数。
+///
+/// 环境变量 `VAPOR_RENDER_SCALE` 可覆盖：未设置 / 0 => 跟随 density；
+/// >0 => 使用固定值（限制在 0.5..4）。Python 布局始终是逻辑像素，
+/// 本缩放只在原生绘制与上屏（脏区换算）时应用。
+pub fn render_scale() -> f32 {
+    if let Ok(raw) = std::env::var("VAPOR_RENDER_SCALE") {
+        if let Ok(v) = raw.trim().parse::<f32>() {
+            if v > 0.0 {
+                return v.clamp(0.5, 4.0);
+            }
+        }
+    }
+    density().clamp(0.5, 4.0)
+}
+
 /// 按当前 density 把物理尺寸换算为帧缓冲逻辑尺寸并 resize。
 pub fn resize_fb_physical(w: i32, h: i32) -> i32 {
     let d = density();
     let lw = ((w as f32 / d).round() as i32).max(1);
     let lh = ((h as f32 / d).round() as i32).max(1);
     resize_fb(lw, lh)
+}
+
+/// 按物理像素精确 resize 帧缓冲（不做 density 换算）。
+pub fn resize_fb_physical_exact(w: i32, h: i32) -> i32 {
+    resize_fb(w, h)
+}
+
+/// 当前帧缓冲尺寸（物理像素）。
+pub fn framebuffer_size() -> (i32, i32) {
+    let s = state().lock().unwrap();
+    (s.width, s.height)
 }
 
 pub fn resize_fb(w: i32, h: i32) -> i32 {    if w <= 0 || h <= 0 || (w as i64) * (h as i64) > 16_777_216 {

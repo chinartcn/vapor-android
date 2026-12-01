@@ -15,6 +15,7 @@ from ctypes import (
     Structure,
     c_char,
     c_char_p,
+    c_float,
     c_int32,
     c_int64,
     c_uint8,
@@ -284,6 +285,9 @@ def _bind(lib: ctypes.CDLL) -> None:
     # v1.2 追加：老版本库没有该符号时退回全帧路径。
     if hasattr(lib, "vapor_fb_present_dirty"):
         bind("vapor_fb_present_dirty", c_int32, [POINTER(VaporRect), c_int32])
+    # 渲染缩放查询（可选）：老版本库缺失时按 1.0 处理。
+    if hasattr(lib, "vapor_render_scale"):
+        bind("vapor_render_scale", c_float, [])
     bind("vapor_poll_event", c_int32, [POINTER(VaporEvent)])
     bind("vapor_event_count", c_int32, [])
     bind("vapor_set_title", c_int32, [c_char_p])

@@ -27,20 +27,49 @@ def _buffer_address(buffer):
     return ctypes.addressof(ctypes.c_char.from_buffer(view)), view.nbytes
 
 
+def _surface_scale(rv):
+    """读取原生渲染缩放（逻辑 -> 物理）；缺失或非法时退回 1.0。"""
+    fn = getattr(rv, "render_scale", None) if rv is not None else None
+    if fn is None:
+        return 1.0
+    try:
+        s = float(fn())
+    except Exception:
+        return 1.0
+    return s if s > 0 else 1.0
+
+
 class Canvas:
-    """帧缓冲绘制封装：坐标统一取整，原生可用时走 Rust 光栅化。"""
+    """帧缓冲绘制封装：坐标统一取整，原生可用时走 Rust 光栅化。
 
-    __slots__ = ("_c", "width", "height", "buffer", "address", "length")
+    坐标一律是**逻辑像素**（Python 布局坐标系）；原生 Canvas 内部按
+    ``scale`` 把它换算成物理像素。``width/height`` 保持逻辑尺寸，
+    ``physical_size`` 才是真实帧缓冲尺寸。
+    """
 
-    def __init__(self, buffer, width, height):
+    __slots__ = ("_c", "width", "height", "buffer", "address", "length", "scale", "_pw", "_ph")
+
+    def __init__(self, buffer, width, height, scale=1.0, physical=None):
         self.width, self.height = int(width), int(height)
+        self.scale = float(scale) if scale else 1.0
         self.buffer = buffer
+        if physical:
+            pw, ph = int(physical[0]), int(physical[1])
+        else:
+            pw = max(1, int(round(self.width * self.scale)))
+            ph = max(1, int(round(self.height * self.scale)))
+        self._pw, self._ph = pw, ph
         if getattr(_core, "FALLBACK", False):
             self.address, self.length = 0, 0
-            self._c = _core.Canvas(buffer, self.width, self.height)
+            self._c = _core.Canvas(buffer, self.width, self.height, self.scale)
         else:
             self.address, self.length = _buffer_address(buffer)
-            self._c = _core.Canvas(self.address, self.length, self.width, self.height)
+            self._c = _core.Canvas(self.address, self.length, self.width, self.height,
+                                   self.scale, pw, ph)
+
+    @property
+    def physical_size(self):
+        return (self._pw, self._ph)
 
     # -- 脏区 --
     def _mark(self, x, y, w, h):
@@ -133,20 +162,30 @@ def _mark_points(canvas, points, pad):
 
 
 class Surface:
-    """帧缓冲来源。原生可用时用 rust.Vapor 的共享内存，否则用内存缓冲。"""
+    """帧缓冲来源。原生可用时用 rust.Vapor 的共享内存，否则用内存缓冲。
+
+    ``width/height`` 是逻辑尺寸（供布局使用）；``scale`` 是逻辑 -> 物理的
+    渲染缩放（默认 1.0，Android 上等于 density）。
+    """
 
     def __init__(self, width=None, height=None, use_native=True):
         self._native = False
         self._rv = None
+        self.scale = 1.0
+        self.phys_width = self.phys_height = 0
         buf = None
         w = h = 0
         if use_native:
             rv = _native.low_level()
             if rv is not None:
                 try:
+                    self.scale = _surface_scale(rv)
                     if width and height:
+                        # 显式尺寸是逻辑像素；原生帧缓冲按物理像素分配。
+                        pw = max(1, int(round(int(width) * self.scale)))
+                        ph = max(1, int(round(int(height) * self.scale)))
                         try:
-                            rv.resize(int(width), int(height))
+                            rv.resize(pw, ph)
                         except Exception:
                             rv.init(width=int(width), height=int(height))
                     buf = rv.framebuffer()
@@ -159,6 +198,13 @@ class Surface:
             w = int(width or 360)
             h = int(height or 640)
             buf = bytearray(w * h * 4)
+            self.phys_width, self.phys_height = w, h
+        else:
+            # 原生帧缓冲是物理像素；布局仍用逻辑像素。
+            self.phys_width, self.phys_height = int(w), int(h)
+            self.scale = _surface_scale(self._rv)
+            w = max(1, int(round(w / self.scale)))
+            h = max(1, int(round(h / self.scale)))
         self.width, self.height = int(w), int(h)
         self.buffer = buf
 
@@ -169,11 +215,15 @@ class Surface:
         if self._native and self._rv is not None:
             try:
                 self.buffer = self._rv.framebuffer()
-                w, h = self._rv.size()
-                self.width, self.height = int(w), int(h)
+                pw, ph = self._rv.size()
+                self.phys_width, self.phys_height = int(pw), int(ph)
+                self.scale = _surface_scale(self._rv)
+                self.width = max(1, int(round(pw / self.scale)))
+                self.height = max(1, int(round(ph / self.scale)))
             except Exception:
                 pass
-        return Canvas(self.buffer, self.width, self.height)
+        return Canvas(self.buffer, self.width, self.height, self.scale,
+                      (self.phys_width, self.phys_height))
 
     def present(self, rects=None):
         if self._native and self._rv is not None:

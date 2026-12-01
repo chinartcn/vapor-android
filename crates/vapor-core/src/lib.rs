@@ -98,8 +98,20 @@ pub extern "C" fn vapor_init(config: *const VaporConfig) -> i32 {
     let external = cstr(cfg.external_dir).unwrap_or("").to_string();
     state::set_paths(&app, &private, &external);
 
+    // 帧缓冲按物理像素分配；config 的宽高是逻辑像素，用 render_scale 换算。
+    // 若当前帧缓冲已经是该逻辑尺寸对应的物理尺寸（nativeInit 已精确设置），
+    // 不要用 round(逻辑*缩放) 覆盖，避免准星差 1px。
     if cfg.width > 0 && cfg.height > 0 {
-        state::resize_fb(cfg.width, cfg.height);
+        let (cw, ch) = state::framebuffer_size();
+        let s = state::render_scale();
+        let matches = s > 0.0
+            && ((cw as f32 / s).round() as i32) == cfg.width
+            && ((ch as f32 / s).round() as i32) == cfg.height;
+        if !matches {
+            let pw = ((cfg.width as f32 * s).round() as i32).max(1);
+            let ph = ((cfg.height as f32 * s).round() as i32).max(1);
+            state::resize_fb_physical_exact(pw, ph);
+        }
     }
 
     {
@@ -174,18 +186,44 @@ pub extern "C" fn vapor_fb_unlock() -> i32 {
 
 /// 局部提交：只上传 `rects` 覆盖的区域。
 /// `count <= 0` 或 `rects == NULL` 时按全帧处理，保证默认安全。
+///
+/// 传入的 rect 是逻辑像素；这里统一按 `render_scale` 换算成物理像素
+/// （帧缓冲本身是物理尺寸），保证 GL 上传区域与像素一一对应。
 #[no_mangle]
 pub extern "C" fn vapor_fb_present_dirty(rects: *const VaporRect, count: i32) -> i32 {
     if state::unlock_framebuffer() != VAPOR_OK {
         return VAPOR_ERR_STATE;
     }
-    let regions = if count > 0 && !rects.is_null() {
-        Some(unsafe { std::slice::from_raw_parts(rects, count as usize) })
+    let scale = state::render_scale();
+    let (fb_w, fb_h) = state::framebuffer_size();
+    let regions: Option<Vec<VaporRect>> = if count > 0 && !rects.is_null() {
+        let src = unsafe { std::slice::from_raw_parts(rects, count as usize) };
+        Some(
+            src.iter()
+                .map(|r| {
+                    let x = (r.x as f32 * scale).floor() as i32;
+                    let y = (r.y as f32 * scale).floor() as i32;
+                    let x2 = ((r.x + r.w) as f32 * scale).ceil() as i32;
+                    let y2 = ((r.y + r.h) as f32 * scale).ceil() as i32;
+                    let x0 = x.max(0);
+                    let y0 = y.max(0);
+                    let x1 = x2.min(fb_w);
+                    let y1 = y2.min(fb_h);
+                    VaporRect { x: x0, y: y0, w: (x1 - x0).max(0), h: (y1 - y0).max(0) }
+                })
+                .collect(),
+        )
     } else {
         None
     };
-    renderer::present_regions(regions);
+    renderer::present_regions(regions.as_deref());
     VAPOR_OK
+}
+
+/// 渲染缩放（逻辑 -> 物理倍数）。Python 侧用来给画布 / 文本换算物理尺寸。
+#[no_mangle]
+pub extern "C" fn vapor_render_scale() -> f32 {
+    state::render_scale()
 }
 
 #[no_mangle]
@@ -423,7 +461,8 @@ pub extern "C" fn Java_com_vapor_RendererActivity_nativeInit(
     }
 
     // 2) 从 Surface 取 ANativeWindow 并初始化 EGL/GLES
-    // 帧缓冲使用逻辑尺寸（物理 / density），GL 视口使用物理尺寸，由 GPU 缩放。
+    // 帧缓冲改为纯物理像素：Python 布局仍用逻辑尺寸（物理 / density），
+    // 原生绘制时按 render_scale（默认 = density）把逻辑坐标放大到物理。
     state::set_density(density);
     let lw = ((w as f32 / state::density()).round() as i32).max(1);
     let lh = ((h as f32 / state::density()).round() as i32).max(1);
@@ -433,7 +472,7 @@ pub extern "C" fn Java_com_vapor_RendererActivity_nativeInit(
             renderer::init_from_window(window);
         }
     }
-    state::resize_fb(lw, lh);
+    state::resize_fb_physical_exact(w, h);
     // 3) 设置路径（供 bundled_python_home 定位解压后的 Python 运行时）
     // 关键修复：app_dir / private_dir 是 JNI jstring（jobject 指针），必须用
     // GetStringUTFChars 转换；直接当 char* 读会得到空串，导致 Python 路径错乱。
@@ -454,7 +493,8 @@ pub extern "C" fn Java_com_vapor_RendererActivity_nativeInit(
         enable_python: 1,
     };
     log::log_msg(log::LOG_INFO, &format!(
-        "nativeInit 物理 {w}x{h} density={density} -> 逻辑 {lw}x{lh}"
+        "nativeInit 物理 {w}x{h} density={density} -> 帧缓冲 {w}x{h} 缩放={} 逻辑 {lw}x{lh}",
+        state::render_scale()
     ));
     vapor_init(&cfg);
 }
@@ -464,8 +504,8 @@ pub extern "C" fn Java_com_vapor_RendererActivity_nativeInit(
 #[allow(non_snake_case)]
 pub extern "C" fn Java_com_vapor_RendererActivity_nativeResize(
     _env: *mut c_void, _thiz: *mut c_void, w: i32, h: i32) {
-    // Surface 尺寸是物理像素；按已保存的 density 换算成逻辑帧缓冲尺寸。
-    state::resize_fb_physical(w, h);
+    // Surface 尺寸是物理像素；帧缓冲按物理像素精确 resize。
+    state::resize_fb_physical_exact(w, h);
 }
 
 #[cfg(target_os = "android")]

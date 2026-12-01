@@ -308,22 +308,89 @@ fn with_pixels<R>(addr: u64, len: usize, f: impl FnOnce(&mut [u8]) -> R) -> PyRe
 pub struct Canvas {
     addr: u64,
     len: usize,
+    /// 逻辑尺寸：Python 布局 / 脏区坐标系。
     width: i32,
     height: i32,
+    /// 逻辑 -> 物理的缩放倍数（默认 1.0）。
+    scale: f32,
+    /// 物理尺寸：实际帧缓冲宽高，绘制时用于裁剪与步长。
+    pw: i32,
+    ph: i32,
+}
+
+impl Canvas {
+    #[inline]
+    fn scale_pt(&self, v: i32) -> i32 {
+        (v as f32 * self.scale).round() as i32
+    }
+
+    /// 逻辑矩形 -> 物理矩形；按端点缩放，保证相邻矩形无缝隙/重叠。
+    #[inline]
+    fn scale_rect(&self, x: i32, y: i32, w: i32, h: i32) -> (i32, i32, i32, i32) {
+        if self.scale == 1.0 {
+            return (x, y, w, h);
+        }
+        let x0 = self.scale_pt(x);
+        let y0 = self.scale_pt(y);
+        let x1 = self.scale_pt(x + w);
+        let y1 = self.scale_pt(y + h);
+        let (mut sw, mut sh) = (x1 - x0, y1 - y0);
+        // 极低缩放下 1 逻辑像素可能被 round 成 0：保底 1px，避免线条消失。
+        if w > 0 && sw <= 0 {
+            sw = 1;
+        }
+        if h > 0 && sh <= 0 {
+            sh = 1;
+        }
+        (x0, y0, sw, sh)
+    }
+
+    #[inline]
+    fn scale_pts(&self, points: &[(i32, i32)]) -> Vec<(i32, i32)> {
+        if self.scale == 1.0 {
+            return points.to_vec();
+        }
+        points
+            .iter()
+            .map(|&(x, y)| (self.scale_pt(x), self.scale_pt(y)))
+            .collect()
+    }
 }
 
 #[pymethods]
 impl Canvas {
     #[new]
-    fn new(addr: u64, len: usize, width: i32, height: i32) -> PyResult<Self> {
+    #[pyo3(signature = (addr, len, width, height, scale=1.0, physical_width=0, physical_height=0))]
+    fn new(
+        addr: u64,
+        len: usize,
+        width: i32,
+        height: i32,
+        scale: f32,
+        physical_width: i32,
+        physical_height: i32,
+    ) -> PyResult<Self> {
         if width <= 0 || height <= 0 {
             return Err(PyValueError::new_err("Canvas 宽高必须为正"));
         }
         if addr == 0 {
             return Err(PyValueError::new_err("Canvas 帧缓冲地址无效"));
         }
-        let need = (width as usize)
-            .checked_mul(height as usize)
+        let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        // 物理尺寸：优先用调用方给出的精确值（避免 round(逻辑*缩放) 与真实帧缓冲差 1px）；
+        // 否则由逻辑尺寸 * 缩放推导。
+        let pw = if physical_width > 0 {
+            physical_width
+        } else {
+            ((width as f32 * scale).round() as i32).max(1)
+        };
+        let ph = if physical_height > 0 {
+            physical_height
+        } else {
+            ((height as f32 * scale).round() as i32).max(1)
+        };
+        let need = (pw as usize)
+            .checked_mul(ph as usize)
             .and_then(|n| n.checked_mul(4))
             .ok_or_else(|| PyValueError::new_err("Canvas 尺寸溢出"))?;
         if len < need {
@@ -332,7 +399,7 @@ impl Canvas {
             )));
         }
         // 只暴露画布实际需要的字节数，避免图元以外区域被误写。
-        Ok(Canvas { addr, len: need, width, height })
+        Ok(Canvas { addr, len: need, width, height, scale, pw, ph })
     }
 
     #[getter]
@@ -345,12 +412,23 @@ impl Canvas {
         self.height
     }
 
+    #[getter]
+    fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// 物理尺寸 (宽, 高)。
+    fn physical_size(&self) -> (i32, i32) {
+        (self.pw, self.ph)
+    }
+
+    /// 逻辑尺寸 (宽, 高)。
     fn size(&self) -> (i32, i32) {
         (self.width, self.height)
     }
 
     fn clear(&self, color: u32) -> PyResult<()> {
-        let (w, h) = (self.width, self.height);
+        let (w, h) = (self.pw, self.ph);
         with_pixels(self.addr, self.len, |data| {
             fill_rect_impl(data, w, h, 0, 0, w, h, color)
         })
@@ -358,7 +436,8 @@ impl Canvas {
 
     #[pyo3(signature = (x, y, w, h, color))]
     fn fill_rect(&self, x: i32, y: i32, w: i32, h: i32, color: u32) -> PyResult<()> {
-        let (cw, ch) = (self.width, self.height);
+        let (cw, ch) = (self.pw, self.ph);
+        let (x, y, w, h) = self.scale_rect(x, y, w, h);
         with_pixels(self.addr, self.len, |data| fill_rect_impl(data, cw, ch, x, y, w, h, color))
     }
 
@@ -367,7 +446,9 @@ impl Canvas {
     }
 
     fn pixel(&self, x: i32, y: i32, color: u32) -> PyResult<()> {
-        let (w, h) = (self.width, self.height);
+        let (w, h) = (self.pw, self.ph);
+        let x = self.scale_pt(x);
+        let y = self.scale_pt(y);
         if x < 0 || y < 0 || x >= w || y >= h {
             return Ok(());
         }
@@ -375,7 +456,9 @@ impl Canvas {
     }
 
     fn get_pixel(&self, x: i32, y: i32) -> PyResult<u32> {
-        let (w, h) = (self.width, self.height);
+        let (w, h) = (self.pw, self.ph);
+        let x = self.scale_pt(x);
+        let y = self.scale_pt(y);
         if x < 0 || y < 0 || x >= w || y >= h {
             return Ok(0);
         }
@@ -388,7 +471,16 @@ impl Canvas {
 
     #[pyo3(signature = (x0, y0, x1, y1, color, width=1))]
     fn line(&self, x0: i32, y0: i32, x1: i32, y1: i32, color: u32, width: i32) -> PyResult<()> {
-        let (w, h) = (self.width, self.height);
+        let (w, h) = (self.pw, self.ph);
+        let x0 = self.scale_pt(x0);
+        let y0 = self.scale_pt(y0);
+        let x1 = self.scale_pt(x1);
+        let y1 = self.scale_pt(y1);
+        let width = if self.scale == 1.0 {
+            width
+        } else {
+            ((width.max(1) as f32 * self.scale).round() as i32).max(1)
+        };
         with_pixels(self.addr, self.len, |data| line_impl(data, w, h, x0, y0, x1, y1, color, width))
     }
 
@@ -401,13 +493,24 @@ impl Canvas {
     }
 
     fn disc(&self, cx: i32, cy: i32, r: i32, color: u32) -> PyResult<()> {
-        let (w, h) = (self.width, self.height);
+        let (w, h) = (self.pw, self.ph);
+        let cx = self.scale_pt(cx);
+        let cy = self.scale_pt(cy);
+        let r = self.scale_pt(r);
         with_pixels(self.addr, self.len, |data| disc_impl(data, w, h, cx, cy, r, color))
     }
 
     #[pyo3(signature = (cx, cy, r, color, width=1))]
     fn ring(&self, cx: i32, cy: i32, r: i32, color: u32, width: i32) -> PyResult<()> {
-        let (w, h) = (self.width, self.height);
+        let (w, h) = (self.pw, self.ph);
+        let cx = self.scale_pt(cx);
+        let cy = self.scale_pt(cy);
+        let r = self.scale_pt(r);
+        let width = if self.scale == 1.0 {
+            width
+        } else {
+            ((width.max(1) as f32 * self.scale).round() as i32).max(1)
+        };
         with_pixels(self.addr, self.len, |data| ring_impl(data, w, h, cx, cy, r, width, color))
     }
 
@@ -418,24 +521,33 @@ impl Canvas {
 
     #[pyo3(signature = (points, color, fill_rule="nonzero"))]
     fn polygon(&self, points: Vec<(i32, i32)>, color: u32, fill_rule: &str) -> PyResult<()> {
-        let (w, h) = (self.width, self.height);
+        let (w, h) = (self.pw, self.ph);
+        let pts = self.scale_pts(&points);
         let nonzero = !matches!(fill_rule, "evenodd" | "even-odd");
         with_pixels(self.addr, self.len, |data| {
-            polygon_impl(data, w, h, &points, color, nonzero)
+            polygon_impl(data, w, h, &pts, color, nonzero)
         })
     }
 
     #[pyo3(signature = (points, color, width=1, closed=false))]
     fn polyline(&self, points: Vec<(i32, i32)>, color: u32, width: i32, closed: bool) -> PyResult<()> {
-        let (w, h) = (self.width, self.height);
+        let (w, h) = (self.pw, self.ph);
+        let pts = self.scale_pts(&points);
+        let width = if self.scale == 1.0 {
+            width
+        } else {
+            ((width.max(1) as f32 * self.scale).round() as i32).max(1)
+        };
         with_pixels(self.addr, self.len, |data| {
-            stroke_polyline_impl(data, w, h, &points, color, width, closed)
+            stroke_polyline_impl(data, w, h, &pts, color, width, closed)
         })
     }
 
     #[pyo3(signature = (x, y, w, h, radius, color))]
     fn round_rect(&self, x: i32, y: i32, w: i32, h: i32, radius: i32, color: u32) -> PyResult<()> {
-        let (cw, ch) = (self.width, self.height);
+        let (cw, ch) = (self.pw, self.ph);
+        let (x, y, w, h) = self.scale_rect(x, y, w, h);
+        let radius = self.scale_pt(radius);
         with_pixels(self.addr, self.len, |data| {
             round_rect_impl(data, cw, ch, x, y, w, h, radius, color)
         })
@@ -443,7 +555,8 @@ impl Canvas {
 
     #[pyo3(signature = (x, y, w, h, c1, c2, vertical=false))]
     fn gradient(&self, x: i32, y: i32, w: i32, h: i32, c1: u32, c2: u32, vertical: bool) -> PyResult<()> {
-        let (cw, ch) = (self.width, self.height);
+        let (cw, ch) = (self.pw, self.ph);
+        let (x, y, w, h) = self.scale_rect(x, y, w, h);
         with_pixels(self.addr, self.len, |data| {
             gradient_impl(data, cw, ch, x, y, w, h, c1, c2, vertical)
         })
@@ -468,7 +581,10 @@ impl Canvas {
         if src_addr == 0 || src_len < need {
             return Err(PyValueError::new_err("源缓冲为空或太小"));
         }
-        let (w, h) = (self.width, self.height);
+        let (w, h) = (self.pw, self.ph);
+        // 目标位置随缩放换算；源图仍按物理像素 1:1 拷贝。
+        let dx = self.scale_pt(dx);
+        let dy = self.scale_pt(dy);
         let (addr, len) = (self.addr, self.len);
         let src_end = src_addr.saturating_add(need as u64);
         // 源与目标帧缓冲重叠时才复制兜底；否则直接借用源内存（GIL 持有期地址稳定）。

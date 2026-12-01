@@ -107,6 +107,17 @@ def resize(width: int, height: int) -> int:
     return _abi.lib().vapor_fb_resize(width, height)
 
 
+def render_scale() -> float:
+    """逻辑像素 -> 物理像素的渲染缩放（默认等于 density；可被环境变量覆盖）。"""
+    fn = getattr(_abi.lib(), "vapor_render_scale", None)
+    if fn is None:          # 旧版 libvapor 没有该符号
+        return 1.0
+    try:
+        return float(fn())
+    except Exception:
+        return 1.0
+
+
 # ---------------------------------------------------------------------------
 # 共享内存帧缓冲
 # ---------------------------------------------------------------------------
