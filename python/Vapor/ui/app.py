@@ -298,13 +298,17 @@ class App:
         path = []
 
         def walk(node):
-            if not node.visible or node.props.get("display") == "none":
+            if (not node.visible
+                    or node.props.get("visible") is False
+                    or node.props.get("display") == "none"):
                 return False
             box = node.box
             if node.clip and not box.contains(x, y):
                 return False
             if node.tag == _FRAGMENT:
-                for child in node.children:
+                # 与普通节点一致：后渲染（视觉在上层）的子树优先命中，
+                # 否则覆盖层（Dialog/Snackbar）会被下层内容抢先命中而穿透。
+                for child in reversed(node.children):
                     if walk(child):
                         path.append(node)
                         return True

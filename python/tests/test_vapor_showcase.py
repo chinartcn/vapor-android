@@ -93,6 +93,21 @@ def test_dialog_opens():
     app.unmount()
 
 
+def test_dialog_confirm_does_not_click_through():
+    app = _app()
+    click(app, by_text(app.root, "弹出对话框"))
+    app.tick()
+    know = by_text(app.root, "知道了")
+    assert know is not None
+    click(app, know, now=1.0)
+    app.tick()
+    nav = V.Navigator.current
+    assert nav is not None and nav.depth == 1, f"点知道了不应打开详情页，depth={nav.depth}"
+    dialog = find(app.root, lambda n: n.props.get("paint") and n.box.w >= 340 and n.box.h >= 500)
+    assert dialog is None or dialog.visible is False, "对话框应已关闭"
+    app.unmount()
+
+
 def test_chip_tab_switch_renders():
     app = _app()
     chip = by_text(app.root, "关注")
