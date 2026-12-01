@@ -230,6 +230,7 @@ class LockScreenScene(Component):
         clock = lock_root.extra.get("clock") if hasattr(lock_root, "extra") else None
         if clock is not None:
             clock.props["size"] = hero["fontSize"]
+            clock.props["weight"] = hero.get("fontWeight", 400)
         root.extra["hero_style"] = dict(hero)
 
         root.add(lock)

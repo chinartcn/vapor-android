@@ -157,8 +157,8 @@ class Canvas:
         self._c.gradient(x, y, w, h, int(c1), int(c2), bool(vertical))
         self._mark(x, y, w, h)
 
-    def text(self, s, x, y, c, size=16, scale=None):
-        _text.draw_text(self, s, x, y, c, size=size, scale=scale)
+    def text(self, s, x, y, c, size=16, scale=None, weight=400):
+        _text.draw_text(self, s, x, y, c, size=size, scale=scale, weight=weight)
 
 
 def _mark_points(canvas, points, pad):

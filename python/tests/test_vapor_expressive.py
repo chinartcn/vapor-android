@@ -18,6 +18,8 @@ import pytest  # noqa: E402
 
 from Vapor import font  # noqa: E402
 from Vapor import ui as V  # noqa: E402
+from Vapor.theme.tokens import type_for  # noqa: E402
+from Vapor.ui import text as _text  # noqa: E402
 
 
 def _canvas(w, h):
@@ -89,3 +91,42 @@ def test_font_weight_pseudo_bold():
     face.draw(normal, "Ag", 8, 8, V.rgb(255, 255, 255), 36, weight=400)
     face.draw(bold, "Ag", 8, 8, V.rgb(255, 255, 255), 36, weight=900)
     assert bytes(normal.buffer) != bytes(bold.buffer), "weight=900 应比 400 更粗"
+
+
+def test_emphasized_weight_reaches_pseudo_bold_threshold():
+    for role in ("displayLarge", "headlineLarge", "bodyLarge"):
+        spec = type_for(role, emphasized=True)
+        assert spec["fontWeight"] >= 600, (role, spec["fontWeight"])
+        assert spec["fontVariation"]["wght"] == spec["fontWeight"]
+
+
+def test_draw_text_forwards_weight_to_renderer():
+    seen = []
+
+    def renderer(canvas, s, x, y, c, size, weight):
+        seen.append(weight)
+
+    old = _text._TEXT_RENDERER
+    _text.set_text_renderer(renderer)
+    try:
+        canvas = _canvas(40, 20)
+        canvas.text("Hi", 0, 0, V.rgb(255, 255, 255), 16, weight=900)
+    finally:
+        _text.set_text_renderer(old)
+    assert seen == [900]
+
+
+def test_draw_text_tolerates_legacy_six_arg_renderer():
+    seen = []
+
+    def legacy(canvas, s, x, y, c, size):
+        seen.append(size)
+
+    old = _text._TEXT_RENDERER
+    _text.set_text_renderer(legacy)
+    try:
+        canvas = _canvas(40, 20)
+        canvas.text("Hi", 0, 0, V.rgb(255, 255, 255), 16, weight=900)
+    finally:
+        _text.set_text_renderer(old)
+    assert seen == [16]

@@ -403,8 +403,17 @@ class MdCalculatorApp(Component):
                 if box.w <= 0 or box.h <= 0:
                     return
                 radius = _key_radius(key, min(box.w, box.h))
-                canvas.round_rect(box.x, box.y, box.w, box.h, radius,
-                                  theme_color(bg_role))
+                use_squircle = (key in _OPERATORS or key == "=")
+                if use_squircle and hasattr(canvas, "squircle"):
+                    try:
+                        canvas.squircle(box.x, box.y, box.w, box.h, radius,
+                                        theme_color(bg_role), n=4.5)
+                    except Exception:
+                        canvas.round_rect(box.x, box.y, box.w, box.h, radius,
+                                          theme_color(bg_role))
+                else:
+                    canvas.round_rect(box.x, box.y, box.w, box.h, radius,
+                                      theme_color(bg_role))
                 paint_state_layer(canvas, node, key_state, box, radius,
                                   theme_color(fg_role))
                 paint_ripple(canvas, node, box)
@@ -412,7 +421,9 @@ class MdCalculatorApp(Component):
             node.props["paint"] = paint
 
             label = r.text(key)
-            label.props["size"] = type_for(_key_type(key), emphasized=False)["fontSize"]
+            key_spec = type_for(_key_type(key), emphasized=(key in _OPERATORS or key == "="))
+            label.props["size"] = key_spec["fontSize"]
+            label.props["weight"] = key_spec.get("fontWeight", 400)
             label.props["align"] = "center"
             r.bind_attr(label, "color", lambda: theme_color(fg_role))
             node.add(label)

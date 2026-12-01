@@ -81,7 +81,7 @@ def wrap_text(text, size, max_width) -> list:
     return _geom.wrap_text(str(text), float(size), float(max_width))
 
 
-def draw_text(canvas, s, x, y, c, size=16, scale=None):
+def draw_text(canvas, s, x, y, c, size=16, scale=None, weight=400):
     """供 Canvas.text 调用：优先自定义渲染器，否则用内置 5x7 点阵。"""
     if _TEXT_RENDERER is not None:
         # 脏区必须在渲染前登记（先标记再绘制），且不能依赖渲染器返回值：
@@ -96,7 +96,11 @@ def draw_text(canvas, s, x, y, c, size=16, scale=None):
         if h <= 0:
             h = max(1, int(float(size))) + 1
         ledger.mark_rect(int(x), int(y), w, h)
-        _TEXT_RENDERER(canvas, s, x, y, c, size)
+        try:
+            _TEXT_RENDERER(canvas, s, x, y, c, size, weight)
+        except TypeError:
+            # 兼容尚未升级的旧渲染器（仍是 6 参数），避免崩溃。
+            _TEXT_RENDERER(canvas, s, x, y, c, size)
         return
     disp = float(getattr(canvas, "scale", 1.0) or 1.0)
     if scale:

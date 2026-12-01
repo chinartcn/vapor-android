@@ -543,7 +543,17 @@ class MdQuickSettings(Component):
         def paint(canvas, box):
             if box.w > 0 and box.h > 0:
                 radius = tile_radius(min(box.w, box.h))
-                canvas.round_rect(box.x, box.y, box.w, box.h, radius, container_color())
+                if on and hasattr(canvas, "squircle"):
+                    # 开启态：squircle 连续圆角，形状本身表达"已开启"。
+                    try:
+                        canvas.squircle(box.x, box.y, box.w, box.h, radius,
+                                        container_color(), n=4.5)
+                    except Exception:
+                        canvas.round_rect(box.x, box.y, box.w, box.h, radius,
+                                          container_color())
+                else:
+                    canvas.round_rect(box.x, box.y, box.w, box.h, radius,
+                                      container_color())
                 paint_state_layer(canvas, node, props_stub, box, radius, content_color())
                 paint_ripple(canvas, node, box)
 

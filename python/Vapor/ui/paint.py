@@ -81,6 +81,7 @@ def _paint_node(canvas, node: Node, clip=None, force=False):
 
     if node.tag == _TEXT:
         size = float(props.get("size", 16))
+        weight = float(props.get("weight", 400) or 400)
         c = _with_alpha(color(props.get("color", "#FFFFFF")), opacity)
         lines = [node.text]
         if props.get("wrap") and box.w > 0:
@@ -99,7 +100,7 @@ def _paint_node(canvas, node: Node, clip=None, force=False):
             elif align == "end":
                 lw = text_width(line, size)
                 tx = box.x + box.w - lw
-            canvas.text(line, int(tx), int(box.y + index * lh), c, size)
+            canvas.text(line, int(tx), int(box.y + index * lh), c, size, weight=weight)
         return
 
     # 背景

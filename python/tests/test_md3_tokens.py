@@ -95,7 +95,9 @@ def test_get_type_style():
     style["fontSize"] = 99                     # 返回副本，不污染常量
     assert TYPE_SCALE["bodyMedium"]["fontSize"] == 14
     emph = get_type_style("bodyMedium", emphasized=True, lang_height_factor=1.0)
-    assert emph["fontWeight"] == 500
+    # 有意偏离 MD3 官网 500：静态字体靠 ≥600 触发伪粗体叠画（见 typography.json 注）。
+    assert emph["fontWeight"] == 600
+    assert emph["fontVariation"]["wght"] == emph["fontWeight"]
 
 
 def test_cjk_line_height():
