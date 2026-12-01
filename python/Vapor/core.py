@@ -32,7 +32,8 @@ __all__ = [
     "to_raw", "to_reactive", "to_ref", "to_refs", "mark_raw",
     "watch", "watch_effect", "effect", "effect_scope", "batch", "untrack",
     "next_tick", "flush_jobs", "provide", "inject", "push_instance", "pop_instance",
-    "stats", "spawn",
+    "stats", "spawn", "task", "async_ref", "AsyncRef",
+    "drain_main_queue", "has_pending_async",
 ]
 
 
@@ -40,21 +41,64 @@ __all__ = [
 # 后台任务：把耗时操作丢到线程池，避免阻塞帧循环
 # ---------------------------------------------------------------------------
 import concurrent.futures as _futures
+import queue as _queue
 
 _POOL = None
+
+# 后台任务结果队列：worker 投递 (then, result_or_exc, is_exc)，主线程帧循环消费。
+_main_queue: "_queue.Queue" = _queue.Queue()
+
+
+def _get_pool():
+    global _POOL
+    if _POOL is None:
+        _POOL = _futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="vapor-worker")
+    return _POOL
+
+
+def _warn_async_error(exc) -> None:
+    print(f"[vapor] async task 异常: {exc}", flush=True)
+
+
+def drain_main_queue() -> int:
+    """在主线程消费后台任务结果并执行回调，返回本帧消费的条数。
+
+    由渲染循环每帧调用（见 ``ui/app.py``）。回调里写 ref 是安全的——此刻
+    一定在渲染线程，响应式 flush / 脏区标记照常工作。
+    """
+    n = 0
+    while True:
+        try:
+            then, value, is_exc = _main_queue.get_nowait()
+        except _queue.Empty:
+            break
+        n += 1
+        try:
+            if then is not None:
+                # then / on_error 都通过回调投递；is_exc 只影响回调语义。
+                then(value)
+            elif is_exc:
+                _warn_async_error(value)
+        except Exception as exc:
+            _warn_async_error(exc)
+    return n
+
+
+def has_pending_async() -> bool:
+    """队列是否有待消费结果——供帧循环空闲跳过判断。"""
+    return not _main_queue.empty()
 
 
 def spawn(fn, *args, on_done=None, **kwargs):
     """在后台线程池执行 ``fn(*args, **kwargs)``，返回 Future。
 
+    ``on_done`` 保证在**主线程**（帧循环消费队列时）执行，因此可以安全地写 ref。
+    worker 线程里只允许做纯计算 / IO，不得触碰 UI 或响应式状态。
+
     事件回调 / on_tick 里**不要**放耗时操作（网络、文件、加解密、大计算），
-    否则会阻塞帧循环、拖慢点击响应。把这类工作交给 ``spawn``，只在 ``on_done``
-    里把结果写回状态（状态写入应尽量轻，真正的重绘由帧循环完成）。
+    否则会阻塞帧循环、拖慢点击响应。把这类工作交给 ``spawn``。
     """
-    global _POOL
-    if _POOL is None:
-        _POOL = _futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="vapor-worker")
-    fut = _POOL.submit(fn, *args, **kwargs)
+    fut = _get_pool().submit(fn, *args, **kwargs)
     if on_done is not None:
         def _cb(f):
             try:
@@ -62,13 +106,109 @@ def spawn(fn, *args, on_done=None, **kwargs):
                     return
                 exc = f.exception()
                 if exc is not None:
-                    print(f"[vapor] spawn 任务异常: {exc}", flush=True)
+                    _main_queue.put((None, exc, True))
                     return
-                on_done(f.result())
-            except Exception as inner:  # 回调自身异常不应吞掉或崩溃
-                print(f"[vapor] spawn 回调异常: {inner}", flush=True)
+                _main_queue.put((on_done, f.result(), False))  # 投回主线程执行
+            except Exception as inner:
+                _main_queue.put((None, inner, True))
         fut.add_done_callback(_cb)
     return fut
+
+
+def task(fn, *args, then=None, on_error=None, **kwargs):
+    """后台执行 ``fn(*args, **kwargs)``，``then(result)`` 保证在主线程执行。
+
+    - ``fn``：耗时函数（网络请求、图片解码、文件 IO、大计算），**不得触碰任何 ref / UI**。
+    - ``then``：可选，主线程回调，接收 fn 返回值，可安全写 ref。
+    - ``on_error``：可选，主线程错误回调，接收异常对象；缺省时仅记录日志。
+
+    返回 Future（``.cancel()`` 对已开始执行的任务不保证生效）。
+    """
+    def _wrapped():
+        try:
+            return True, fn(*args, **kwargs)
+        except BaseException as exc:  # noqa: BLE001 - 后台异常统一转交主线程
+            return False, exc
+
+    def _deliver(fut):
+        try:
+            ok, value = fut.result()
+        except BaseException as exc:  # 取消 / 意外异常
+            _main_queue.put((None, exc, True))
+            return
+        if ok:
+            _main_queue.put((then, value, False))
+        else:
+            _main_queue.put((on_error, value, True))
+
+    fut = _get_pool().submit(_wrapped)
+    fut.add_done_callback(_deliver)
+    return fut
+
+
+class AsyncRef:
+    """声明式后台数据：像 ref 一样读，loader 在后台刷新并自动写回。
+
+    用法::
+
+        songs = core.async_ref(lambda: api.search(keyword), default=[])
+        songs.reload("周杰伦")     # 后台刷新，结果回主线程写回
+        songs.value                # 主线程最新值
+        songs.loading / songs.error
+
+    内置：主线程写回、代次防竞态（只认最后一次 reload）、loading/error 状态。
+    """
+
+    __slots__ = ("_value", "_loader", "_args", "_kwargs", "_loading", "_error", "_gen")
+
+    def __init__(self, loader, *args, default=None, **kwargs):
+        self._loader = loader
+        self._args = args
+        self._kwargs = kwargs
+        self._value = ref(default)
+        self._loading = ref(False)
+        self._error = ref("")
+        self._gen = 0
+
+    @property
+    def value(self):
+        return self._value.value
+
+    @property
+    def loading(self):
+        return self._loading.value
+
+    @property
+    def error(self):
+        return self._error.value
+
+    def reload(self, *args, **kwargs):
+        a = args or self._args
+        kw = dict(self._kwargs)
+        kw.update(kwargs)
+        gen = self._gen + 1
+        self._gen = gen
+        self._loading.value = True
+        self._error.value = ""
+
+        def _then(result):
+            if gen != self._gen:          # 已有更新的 reload，丢弃过期结果
+                return
+            self._value.value = result
+            self._loading.value = False
+
+        def _on_error(exc):
+            if gen != self._gen:
+                return
+            self._error.value = str(exc)
+            self._loading.value = False
+
+        task(self._loader, *a, then=_then, on_error=_on_error, **kw)
+        return self
+
+
+def async_ref(loader, *args, default=None, **kwargs):
+    return AsyncRef(loader, *args, default=default, **kwargs)
 
 
 # ---------------------------------------------------------------------------

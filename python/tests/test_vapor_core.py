@@ -232,5 +232,73 @@ def main():
     return 0
 
 
+def _drain_until(predicate, timeout=5.0):
+    import time
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        core.drain_main_queue()
+        core.flush_jobs()
+        if predicate():
+            return True
+        time.sleep(0.005)
+    return False
+
+
+def test_task_then_runs_on_main_thread():
+    import threading
+
+    main_thread = threading.current_thread()
+    seen = {}
+
+    def work():
+        return 42
+
+    def then(value):
+        seen["value"] = value
+        seen["thread"] = threading.current_thread()
+
+    fut = core.task(work, then=then)
+    fut.result(timeout=5)
+    assert _drain_until(lambda: "value" in seen)
+    assert seen["value"] == 42
+    assert seen["thread"] is main_thread
+
+
+def test_task_on_error_receives_exception():
+    seen = {}
+
+    def boom():
+        raise ValueError("nope")
+
+    def on_error(exc):
+        seen["exc"] = exc
+
+    fut = core.task(boom, on_error=on_error)
+    fut.result(timeout=5)
+    assert _drain_until(lambda: "exc" in seen)
+    assert isinstance(seen["exc"], ValueError)
+
+
+def test_async_ref_generation_keeps_latest():
+    ar = core.async_ref(lambda key: key, default=None)
+    ar.reload("first")
+    ar.reload("second")
+    assert _drain_until(lambda: ar.value == "second" and not ar.loading)
+    assert ar.value == "second"
+    assert ar.error == ""
+
+
+def test_frame_drain_ref_triggers_watch_same_frame():
+    count = core.ref(0)
+    seen = []
+    core.watch(count, lambda new, old: seen.append(new))
+
+    fut = core.task(lambda: 5, then=lambda v: setattr(count, "value", v))
+    fut.result(timeout=5)
+    core.drain_main_queue()
+    core.flush_jobs()
+    assert seen and seen[-1] == 5
+
+
 if __name__ == "__main__":
     raise SystemExit(main())

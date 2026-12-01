@@ -99,6 +99,13 @@ class App:
             core.flush_jobs()
         except Exception as exc:
             _warn(f"flush_jobs 失败: {exc}")
+        # 先落地后台结果（主线程执行 then，可安全写 ref），再 flush 让写入的
+        # ref 在本帧触发 watch/effect 与重绘，避免延迟一帧才显示。
+        core.drain_main_queue()
+        try:
+            core.flush_jobs()
+        except Exception as exc:
+            _warn(f"flush_jobs 失败: {exc}")
         self.pointer.update(now)
         self._run_animations(now)
         for hook in list(self._tick_hooks):
@@ -166,6 +173,7 @@ class App:
                     or self.pointer.state is not None
                     or self.pointer.fling is not None
                     or core.has_pending_jobs()
+                    or core.has_pending_async()
                     or has_pending_dirty()
                 )
                 if needs:
@@ -182,6 +190,7 @@ class App:
                     stat_renders += 1
                 else:
                     try:
+                        core.drain_main_queue()
                         core.flush_jobs()
                     except Exception as exc:
                         _warn(f"flush_jobs 失败: {exc}")
