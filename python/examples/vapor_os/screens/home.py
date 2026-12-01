@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from Vapor import core
 from Vapor.theme import current_theme, get_shape, seed_to_scheme
+from Vapor.theme.tokens import shape_for
 from Vapor.ui.a11y import Role as A11yRole, set_a11y
 from Vapor.ui.motion import reduced_motion, spring
 from Vapor.ui.renderer import Component, queue_dirty
@@ -24,6 +25,7 @@ __all__ = ["HomeScreen"]
 _KEY = "vapor.os.home"
 _PAGE_THRESHOLD = 0.3   # 翻页：跟手位移超过宽度的 30%
 _DRAWER_RATIO = 0.2     # 抽屉：上滑超过高度的 20%
+_GLASS_ALPHA = 0.82     # 玻璃层透明度
 
 
 # ---------------------------------------------------------------------------
@@ -33,6 +35,19 @@ _DRAWER_RATIO = 0.2     # 抽屉：上滑超过高度的 20%
 def _role(name):
     """主题角色取色；每次调用现取，主题切换后重绘即生效。"""
     return current_theme().role(name)
+
+
+def _glass(canvas, box, radius):
+    """Widget/Dock 玻璃底：半透明 surface；canvas 支持时先模糊。"""
+    if box.w <= 0 or box.h <= 0:
+        return
+    if hasattr(canvas, "blur_rect"):
+        try:
+            canvas.blur_rect(box.x, box.y, box.w, box.h, radius)
+        except Exception:
+            pass
+    canvas.round_rect(box.x, box.y, box.w, box.h, radius,
+                      current_theme().with_opacity("surfaceContainerHigh", _GLASS_ALPHA))
 
 
 def _num(value, default):
@@ -169,12 +184,15 @@ class HomeScreen(Component):
 
         # ---- 搜索栏 ----
         search = r.element("view", {
-            "dir": "row", "align": "center", "h": 44, "radius": 22,
+            "dir": "row", "align": "center", "h": 44,
+            "radius": float(get_shape("full", 44)),
             "margin": [16, 8], "padding": [0, 14], "gap": 10,
         })
         r.bind_attr(search, "bg", lambda: _role("surfaceContainerHigh"))
 
-        search_glyph = r.element("view", {"w": 18, "h": 18, "radius": 9})
+        search_glyph = r.element("view", {
+            "w": 18, "h": 18, "radius": float(get_shape("full", 18)),
+        })
         search_glyph.props["paint"] = (
             lambda canvas, box: canvas.disc(
                 box.x + box.w / 2, box.y + box.h / 2,
@@ -202,16 +220,15 @@ class HomeScreen(Component):
             span = max(1, int(_num(data.get("span"), 1)))
             slot = r.element("view", {
                 "grow": span, "h": 84,
-                "radius": float(get_shape("medium")),
+                "radius": float(shape_for("card", "rest")),
                 "padding": 10, "justify": "end",
             })
 
             def slot_paint(canvas, box):
                 if box.w <= 0 or box.h <= 0:
                     return
-                radius = float(get_shape("medium"))
-                canvas.round_rect(box.x, box.y, box.w, box.h, radius,
-                                  _role("surfaceContainerLow"))
+                radius = float(shape_for("card", "rest"))
+                _glass(canvas, box, radius)
                 outline = _role("outlineVariant")
                 canvas.line(box.x + radius, box.y, box.x + box.w - radius, box.y, outline)
                 canvas.line(box.x + radius, box.y + box.h - 1,
@@ -283,7 +300,9 @@ class HomeScreen(Component):
         })
         dots = []
         for index in range(page_count):
-            dot = r.element("view", {"w": 6, "h": 6, "radius": 3})
+            dot = r.element("view", {
+                "w": 6, "h": 6, "radius": float(get_shape("full", 6)),
+            })
             r.bind_attr(dot, "bg", lambda i=index: (
                 _role("primary") if state["page"].value == i else _role("outlineVariant")
             ))
@@ -295,12 +314,17 @@ class HomeScreen(Component):
         dock_nodes = []
         dock_apps = _as_list(props.get("dock"))
         if dock_apps:
+            dock_radius = float(shape_for("dialog", "rest"))
             dock = r.element("view", {
                 "dir": "row", "align": "center", "justify": "space-around",
                 "margin": [16, 8], "padding": [8, 6],
-                "radius": float(get_shape("extraLarge")),
+                "radius": dock_radius,
             })
-            r.bind_attr(dock, "bg", lambda: _role("surfaceContainerHigh"))
+
+            def dock_paint(canvas, box):
+                _glass(canvas, box, dock_radius)
+
+            dock.props["paint"] = dock_paint
             for app in dock_apps:
                 data = _data(app)
                 data["size"] = 52

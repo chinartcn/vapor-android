@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from Vapor.theme import current_theme
+from Vapor.theme.tokens import type_for
 from Vapor.ui import with_alpha
 from Vapor.ui.a11y import set_a11y
 from Vapor.ui.renderer import Component, queue_dirty
@@ -119,8 +120,9 @@ class ShadeScreen(Component):
             "brightness": props.get("brightness"),
         }, {}))
 
-        # 通知列表：为每条通知注入 on_dismiss（回调只传 id）。
-        notes = []
+        # 通知列表：按 group 聚合成绘制分组，每条通知照旧注入 on_dismiss。
+        grouped = {}
+        order = []
         for item in _as_list(props.get("notifications")):
             data = dict(item) if hasattr(item, "items") else {"title": str(item)}
             nid = data.get("id", data.get("title", ""))
@@ -131,10 +133,18 @@ class ShadeScreen(Component):
                 return handler
 
             data["on_dismiss"] = make_dismiss()
-            notes.append(data)
+            key = str(data.get("group") or "default")
+            if key not in grouped:
+                grouped[key] = []
+                order.append(key)
+            grouped[key].append(data)
+
+        sections = [
+            {"group": key, "notifications": grouped[key]} for key in order
+        ]
 
         root.add(MdNotificationCenter.instantiate(r, {
-            "notifications": notes,
+            "sections": sections,
             "on_clear": lambda _ev: _call(props, "on_close"),
         }, {}))
 
@@ -201,6 +211,27 @@ class LockScreenScene(Component):
             "locked": props.get("locked", True),
             "on_unlock": lambda ev: _call(props, "on_unlock", ev),
         }, {})
+
+        lock_root = lock.children[0] if lock.children else lock
+
+        def paint_wallpaper(canvas, box):
+            # 静态渐变壁纸：与主屏同一套主题表面角色，只画在锁屏底层。
+            if box.w <= 0 or box.h <= 0:
+                return
+            theme = current_theme()
+            canvas.gradient(box.x, box.y, box.w, box.h,
+                            theme.role("surfaceContainerLow"),
+                            theme.role("surfaceContainerHigh"), vertical=True)
+
+        lock_root.props["paint"] = paint_wallpaper
+
+        # hero 时钟：沿用唯一一个锁屏时钟，只把字号对齐 displayLarge 强调档。
+        hero = type_for("displayLarge", emphasized=True)
+        clock = lock_root.extra.get("clock") if hasattr(lock_root, "extra") else None
+        if clock is not None:
+            clock.props["size"] = hero["fontSize"]
+        root.extra["hero_style"] = dict(hero)
+
         root.add(lock)
 
         root.extra["lock"] = lock

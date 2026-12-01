@@ -9,8 +9,10 @@ from __future__ import annotations
 from .. import core
 from ..ui import Component
 from ..ui.renderer import queue_dirty
+from ..ui.states import attach_ripple
 from ..theme import current_theme
-from ..md3._common import theme_color
+from ..theme.tokens import get_spacing, shape_for, type_for
+from ..md3._common import paint_ripple, paint_state_layer, pressable, theme_color
 from ..vos_base.cjk import type_style
 from ..vos_base.shape_morph import MorphSpec, ShapeMorph
 
@@ -322,6 +324,37 @@ _KEYS = [
     ["0", ".", "="],
 ]
 _OPERATORS = {"÷": "/", "×": "*", "−": "-", "+": "+"}
+_KEY_FUNCS = frozenset(("C", "±", "%"))
+# 键高由字阶行高 + 上下内边距推导，不写死像素。
+_KEY_HEIGHT = float(type_for("headlineSmall")["lineHeight"] + get_spacing("xl"))
+
+
+def _key_roles(key):
+    """返回键位的 (容器角色, 内容角色)。"""
+    if key == "=":
+        return "tertiary", "onTertiary"
+    if key in _OPERATORS:
+        return "primaryContainer", "onPrimaryContainer"
+    if key in _KEY_FUNCS:
+        return "surfaceContainerHighest", "onSurfaceVariant"
+    return "secondaryContainer", "onSecondaryContainer"
+
+
+def _key_type(key):
+    if key == "=" or key in _OPERATORS:
+        return "headlineSmall"
+    if key in _KEY_FUNCS:
+        return "titleMedium"
+    return "titleLarge"
+
+
+def _key_radius(key, side):
+    """数字/功能键正圆；运算符小圆角；等号 hero 大圆角。"""
+    if key in _OPERATORS:
+        return min(float(shape_for("card", "pressed", side)), side / 2.0)
+    if key == "=":
+        return min(float(shape_for("dialog", "rest", side)), side / 2.0)
+    return side / 2.0
 
 
 class MdCalculatorApp(Component):
@@ -352,19 +385,53 @@ class MdCalculatorApp(Component):
         root.props["_display"] = display
         root.add(display)
 
-        keypad = r.element("view", {"dir": "column", "w": "100%", "gap": 8, "pad": 12})
+        keypad = r.element("view", {
+            "dir": "column", "w": "100%",
+            "gap": get_spacing("s"), "pad": get_spacing("m"),
+        })
         buttons = {}
+        key_state = {"disabled": False}
+
+        def build_key(key):
+            bg_role, fg_role = _key_roles(key)
+            node = r.element("view", {
+                "dir": "row", "align": "center", "justify": "center",
+                "grow": 2 if key == "0" else 1, "h": _KEY_HEIGHT,
+            })
+
+            def paint(canvas, box):
+                if box.w <= 0 or box.h <= 0:
+                    return
+                radius = _key_radius(key, min(box.w, box.h))
+                canvas.round_rect(box.x, box.y, box.w, box.h, radius,
+                                  theme_color(bg_role))
+                paint_state_layer(canvas, node, key_state, box, radius,
+                                  theme_color(fg_role))
+                paint_ripple(canvas, node, box)
+
+            node.props["paint"] = paint
+
+            label = r.text(key)
+            label.props["size"] = type_for(_key_type(key), emphasized=False)["fontSize"]
+            label.props["align"] = "center"
+            r.bind_attr(label, "color", lambda: theme_color(fg_role))
+            node.add(label)
+
+            def on_click(_ev):
+                if key == "=" and state["op"].value is None:
+                    return
+                _calc_press(state, props, key)
+
+            attach_ripple(node, theme_color(fg_role), 0.10)
+            pressable(r, node, {"on_click": on_click, "disabled": False})
+            return node
+
         for row_keys in _KEYS:
-            row = r.element("view", {"dir": "row", "w": "100%", "gap": 8})
+            row = r.element("view", {
+                "dir": "row", "w": "100%", "gap": get_spacing("s"),
+            })
             for key in row_keys:
-                variant = "filled" if key in _OPERATORS or key == "=" else "tonal"
-                button = r.component_node("MdButton", {
-                    "label": key, "variant": variant, "h": 56,
-                    "on_click": lambda ev, k=key: _calc_press(state, props, k),
-                }, {})
-                r.bind_attr(button, "enabled", lambda k=key: (
-                    state["op"].value is not None if k == "=" else True))
-                button.props["grow"] = 1
+                button = build_key(key)
                 buttons[key] = button
                 row.add(button)
             keypad.add(row)

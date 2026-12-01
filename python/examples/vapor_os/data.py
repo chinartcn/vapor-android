@@ -63,7 +63,7 @@ def sample_dock() -> list[dict]:
 
 
 def sample_notifications() -> list[dict]:
-    """通知中心示例数据，文案中文。"""
+    """通知中心示例数据，文案中文；``group`` 供通知中心按类聚合绘制。"""
     return [
         {
             "title": "消息",
@@ -71,6 +71,7 @@ def sample_notifications() -> list[dict]:
             "icon": "message",
             "timestamp": "刚刚",
             "dismissible": True,
+            "group": "chat",
         },
         {
             "title": "日历",
@@ -78,6 +79,7 @@ def sample_notifications() -> list[dict]:
             "icon": "calendar",
             "timestamp": "5 分钟前",
             "dismissible": True,
+            "group": "system",
         },
         {
             "title": "系统更新",
@@ -85,6 +87,7 @@ def sample_notifications() -> list[dict]:
             "icon": "system",
             "timestamp": "1 小时前",
             "dismissible": False,
+            "group": "system",
         },
         {
             "title": "健康",
@@ -92,12 +95,13 @@ def sample_notifications() -> list[dict]:
             "icon": "health",
             "timestamp": "2 小时前",
             "dismissible": True,
+            "group": "promo",
         },
     ]
 
 
 def sample_qs_tiles() -> list[dict]:
-    """快捷设置瓷砖：7 个常用开关。"""
+    """快捷设置瓷砖：7 个常用开关；``on`` 同时作为形状意图（圆 / 小圆角）。"""
     return [
         {"label": "无线网络", "icon": "wifi", "on": True},
         {"label": "蓝牙", "icon": "bluetooth", "on": False},

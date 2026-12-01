@@ -12,7 +12,8 @@ from __future__ import annotations
 
 from ..md3 import actions as md_actions  # noqa: F401  复用 MdIconButton 语义
 from ..md3._common import paint_state_layer, paint_ripple, theme_color
-from ..theme import get_shape, get_type_style
+from ..theme import current_theme, get_shape, get_type_style
+from ..theme.tokens import get_spacing, shape_for
 from ..ui.a11y import set_a11y
 from ..ui.renderer import Component, queue_dirty
 from ..ui.states import attach_ripple
@@ -35,6 +36,7 @@ ROLE_QUICK_SETTINGS = "quickSettings"
 _SYSTEM_ICONS = ("signal", "wifi", "battery")
 
 _SLOP = 8.0  # 判定“拖动而非点击”的最小位移
+_GLASS_ALPHA = 0.82  # 玻璃层透明度（半透明 surface 叠加）
 
 
 # ---------------------------------------------------------------------------
@@ -165,6 +167,27 @@ def _invert_for(canvas, color):
     lum = (r * 299 + g * 587 + b * 114) // 1000
     v = 0 if lum > 128 else 255
     return (0xFF << 24) | (v << 16) | (v << 8) | v
+
+
+def _glass_radius(box):
+    side = min(box.w, box.h)
+    try:
+        return min(float(shape_for("dialog", "rest", side)), side / 2.0)
+    except Exception:
+        return min(float(get_shape("extraLarge")), side / 2.0)
+
+
+def _paint_glass(canvas, box, radius):
+    """半透明 surface 玻璃层；canvas 提供 blur_rect 时先模糊再叠加。"""
+    if box.w <= 0 or box.h <= 0:
+        return
+    if hasattr(canvas, "blur_rect"):
+        try:
+            canvas.blur_rect(box.x, box.y, box.w, box.h, radius)
+        except Exception:
+            pass
+    canvas.round_rect(box.x, box.y, box.w, box.h, radius,
+                      current_theme().with_opacity("surfaceContainerHigh", _GLASS_ALPHA))
 
 
 # ---------------------------------------------------------------------------
@@ -358,23 +381,69 @@ class MdNotification(Component):
 
 
 class MdNotificationCenter(Component):
-    """下拉通知中心：竖向堆叠 + 空态 + 清除全部。"""
+    """下拉通知中心：分组竖向堆叠 + 空态 + 清除全部。"""
 
     name = "MdNotificationCenter"
-    props = {"notifications": [], "expanded": 0.0, "on_clear": None}
+    props = {
+        "notifications": [], "sections": None,
+        "expanded": 0.0, "on_clear": None,
+    }
 
     @staticmethod
     def build(r, props, slots):
-        root = r.element("view", {"dir": "column", "gap": 8, "padding": [8, 8]})
+        root = r.element("view", {
+            "dir": "column", "gap": get_spacing("m"), "padding": [8, 8],
+        })
 
-        notifications = _as_list(props.get("notifications"))
+        def center_paint(canvas, box):
+            _paint_glass(canvas, box, _glass_radius(box))
+
+        # 分组时由每个分组容器各自提供玻璃底，避免两层半透明叠加。
+        sections = props.get("sections")
+        if not sections:
+            root.props["paint"] = center_paint
+
         item_nodes = []
-        if notifications:
-            for item in notifications:
-                data = dict(item) if hasattr(item, "items") else {"title": str(item)}
-                data.setdefault("w", _num(props.get("w"), 320))
-                item_nodes.append(r.component_node("MdNotification", data, {}))
-                root.add(item_nodes[-1])
+
+        def note_node(item):
+            data = dict(item) if hasattr(item, "items") else {"title": str(item)}
+            data.setdefault("w", _num(props.get("w"), 320))
+            node = r.component_node("MdNotification", data, {})
+            item_nodes.append(node)
+            return node
+
+        def section_items(section):
+            if hasattr(section, "get"):
+                return _as_list(section.get("notifications") or section.get("items"))
+            if isinstance(section, (tuple, list)) and len(section) == 2:
+                return _as_list(section[1])
+            return _as_list(section)
+
+        has_items = False
+        if sections:
+            for section in _as_list(sections):
+                items = section_items(section)
+                if not items:
+                    continue
+                container = r.element("view", {
+                    "dir": "column", "w": "100%",
+                    "gap": get_spacing("s"), "padding": get_spacing("s"),
+                })
+
+                def group_paint(canvas, box):
+                    _paint_glass(canvas, box, _glass_radius(box))
+
+                container.props["paint"] = group_paint
+                for item in items:
+                    container.add(note_node(item))
+                root.add(container)
+                has_items = True
+        else:
+            for item in _as_list(props.get("notifications")):
+                root.add(note_node(item))
+                has_items = True
+
+        if has_items:
 
             def on_clear_click(_ev):
                 callback = props.get("on_clear")
@@ -456,6 +525,15 @@ class MdQuickSettings(Component):
         morph = ShapeMorph(MorphSpec("large", "extraLarge"))
         node.extra["shape_morph"] = morph
 
+        def tile_radius(side):
+            # 关闭态正圆，开启态小圆角：用半径差异表达形状张力。
+            if not on:
+                return side / 2.0
+            try:
+                return min(float(shape_for("card", "pressed", side)), side / 2.0)
+            except Exception:
+                return min(float(get_shape("largeIncreased")), side / 2.0)
+
         def container_color():
             return theme_color("secondaryContainer") if on else theme_color("surfaceContainerHigh")
 
@@ -464,11 +542,10 @@ class MdQuickSettings(Component):
 
         def paint(canvas, box):
             if box.w > 0 and box.h > 0:
-                canvas.round_rect(box.x, box.y, box.w, box.h,
-                                  morph.radius(min(box.w, box.h)), container_color())
-            paint_state_layer(canvas, node, props_stub, box,
-                              morph.radius(min(box.w, box.h)), content_color())
-            paint_ripple(canvas, node, box)
+                radius = tile_radius(min(box.w, box.h))
+                canvas.round_rect(box.x, box.y, box.w, box.h, radius, container_color())
+                paint_state_layer(canvas, node, props_stub, box, radius, content_color())
+                paint_ripple(canvas, node, box)
 
         props_stub = {"disabled": False}
         node.props["paint"] = paint
