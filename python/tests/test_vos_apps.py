@@ -53,7 +53,7 @@ def test_four_apps_manifest():
     assert names == [
         "MdSettingsApp", "MdClockApp", "MdGalleryApp", "MdCalculatorApp",
         "MdNotesApp", "MdMessagesApp", "MdMessageDetailApp",
-        "MdHealthApp", "MdCalendarApp",
+        "MdHealthApp", "MdCalendarApp", "MdMusicApp",
     ]
     assert all(name.startswith("Md") for name in names)
     assert len(names) == len(set(names))

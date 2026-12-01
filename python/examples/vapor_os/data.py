@@ -20,6 +20,7 @@ from Vapor.vos.apps import (
     MdHealthApp,
     MdMessageDetailApp,
     MdMessagesApp,
+    MdMusicApp,
     MdNotesApp,
     MdSettingsApp,
 )
@@ -55,6 +56,7 @@ def sample_apps() -> list[dict]:
         {"label": "信息", "icon": "message", "route": "messages"},
         {"label": "健康", "icon": "health", "route": "health"},
         {"label": "日历", "icon": "calendar", "route": "calendar"},
+        {"label": "音乐", "icon": "music", "route": "music"},
         {"label": "通知", "icon": "shade", "route": "shade"},
         {"label": "锁屏", "icon": "lock", "route": "lock"},
         {"label": "最近任务", "icon": "recents", "route": "recents"},
@@ -229,6 +231,7 @@ def build_routes() -> dict[str, object]:
         "message_detail": _isolated(MdMessageDetailApp),
         "health": _isolated(MdHealthApp),
         "calendar": _isolated(MdCalendarApp),
+        "music": _isolated(MdMusicApp),
         "shade": _isolated(ShadeScreen),
         "lock": _isolated(LockScreenScene),
         "recents": _isolated(RecentsScreen),

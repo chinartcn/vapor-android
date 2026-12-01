@@ -376,4 +376,9 @@ ICONS = {
     "gallery": '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="black" stroke-width="1.8"/><path d="M3 16 L8 11 L12 15 L15 12 L21 18" fill="none" stroke="black" stroke-width="1.8"/><circle cx="8" cy="8.5" r="1.6" fill="black"/></svg>',
     "wallpaper": '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="black" stroke-width="1.8"/><path d="M6 17 L11 12 L15 16 L18 13 L21 16 L21 20 H3 Z" fill="none" stroke="black" stroke-width="1.6"/><circle cx="16" cy="8" r="1.8" fill="none" stroke="black" stroke-width="1.6"/></svg>',
     "camera": '<svg viewBox="0 0 24 24"><path d="M4 7 H8 L10 4 H14 L16 7 H20 A1 1 0 0 1 21 8 V19 A1 1 0 0 1 20 20 H4 A1 1 0 0 1 3 19 V8 A1 1 0 0 1 4 7 Z" fill="none" stroke="black" stroke-width="1.8"/><circle cx="12" cy="13" r="3.6" fill="none" stroke="black" stroke-width="1.8"/></svg>',
+    "music": '<svg viewBox="0 0 24 24"><path d="M12 3 V13.5 A3.5 3.5 0 1 1 8.5 10" fill="none" stroke="black" stroke-width="2"/><path d="M12 3 L18 1.5 V4 L12 5.5 Z"/></svg>',
+    "play_arrow": '<svg viewBox="0 0 24 24"><path d="M8 5 L19 12 L8 19 Z"/></svg>',
+    "pause": '<svg viewBox="0 0 24 24"><rect x="7" y="5" width="3.5" height="14" rx="1"/><rect x="13.5" y="5" width="3.5" height="14" rx="1"/></svg>',
+    "skip_next": '<svg viewBox="0 0 24 24"><path d="M6 5 L15 12 L6 19 Z"/><rect x="16.5" y="5" width="2.5" height="14"/></svg>',
+    "skip_previous": '<svg viewBox="0 0 24 24"><path d="M18 5 L9 12 L18 19 Z"/><rect x="5" y="5" width="2.5" height="14"/></svg>',
 }

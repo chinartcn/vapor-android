@@ -8,6 +8,8 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
+import android.media.AudioManager;
+import android.media.MediaPlayer;
 import android.os.Bundle;
 import android.provider.MediaStore;
 import android.view.KeyEvent;
@@ -183,6 +185,69 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
                 pendingPhoto = payload(bmp.getWidth(), bmp.getHeight(), bitmapToRgba(bmp));
             }
         }
+    }
+
+    // ---- MediaPlayer 播放（文档4 区块，独立于上面的图片/网络桥）----
+
+    private static MediaPlayer mediaPlayer;
+
+    /** 播放音频 URL（iTunes https m4a 或本地文件路径）；完成回调由 Python 轮询控制。 */
+    public static void playAudio(String url) {
+        if (mediaPlayer != null) {
+            try { mediaPlayer.release(); } catch (Exception ignored) {}
+            mediaPlayer = null;
+        }
+        MediaPlayer player = new MediaPlayer();
+        mediaPlayer = player;
+        try {
+            player.setDataSource(url);
+            player.setAudioStreamType(AudioManager.STREAM_MUSIC);
+            player.setOnPreparedListener(mp -> {
+                try { mp.start(); } catch (Exception ignored) {}
+            });
+            player.setOnErrorListener((mp, what, extra) -> {
+                android.util.Log.w("vapor", "MediaPlayer 错误: " + what + "/" + extra);
+                return true;
+            });
+            player.prepareAsync();
+        } catch (Exception e) {
+            android.util.Log.w("vapor", "playAudio 失败: " + e);
+        }
+    }
+
+    public static void pauseAudio() {
+        if (mediaPlayer != null) {
+            try { mediaPlayer.pause(); } catch (Exception ignored) {}
+        }
+    }
+
+    public static void resumeAudio() {
+        if (mediaPlayer != null) {
+            try { mediaPlayer.start(); } catch (Exception ignored) {}
+        }
+    }
+
+    public static void stopAudio() {
+        if (mediaPlayer != null) {
+            try { mediaPlayer.stop(); } catch (Exception ignored) {}
+            try { mediaPlayer.release(); } catch (Exception ignored) {}
+            mediaPlayer = null;
+        }
+    }
+
+    public static int audioPosition() {
+        try { return mediaPlayer == null ? 0 : mediaPlayer.getCurrentPosition(); }
+        catch (Exception e) { return 0; }
+    }
+
+    public static int audioDuration() {
+        try { return mediaPlayer == null ? 0 : mediaPlayer.getDuration(); }
+        catch (Exception e) { return 0; }
+    }
+
+    public static boolean audioPlaying() {
+        try { return mediaPlayer != null && mediaPlayer.isPlaying(); }
+        catch (Exception e) { return false; }
     }
 
     /** 把 Bitmap 编成 Base64("8 字节小端 (宽,高) + RGBA")。 */
@@ -613,6 +678,8 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
     @Override
     protected void onDestroy() {
         running = false;
+        // 音乐兜底：Activity 真正销毁时才停止播放（切页 / 切后台不碰）。
+        stopAudio();
         if (activity == this) activity = null;
         // 只在 Python 主线程已退出时做完整销毁；app.run() 仍在跑时强制 shutdown
         // 会与 Python 侧竞争，交给进程退出回收，避免退出崩溃。

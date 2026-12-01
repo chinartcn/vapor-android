@@ -28,6 +28,7 @@ __all__ = [
     "MdMessageDetailApp",
     "MdHealthApp",
     "MdCalendarApp",
+    "MdMusicApp",
     "COMPONENTS",
     "manifest",
     "register",
@@ -1122,9 +1123,175 @@ class MdWallpaperApp(Component):
         return [root]
 
 
+# ---------------------------------------------------------------------------
+# 音乐（iTunes 搜索 + 30 秒试听 + 封面/进度/控制）
+# ---------------------------------------------------------------------------
+
+_MUSIC_SEEDS = ("周杰伦", "真的爱你", "Taylor Swift")
+
+
+def _register_tick(fn):
+    """注册逐帧回调；无 App（纯组件测试）时返回 None。"""
+    try:
+        from ..ui.app import on_tick
+        return on_tick(fn)
+    except Exception:
+        return None
+
+
+def _unregister_tick(handle):
+    try:
+        from ..ui.app import off_tick
+        off_tick(handle)
+    except Exception:
+        pass
+
+
+def _music_icon_button(r, icon_name, on_click):
+    return r.component_node("MdIconButton", {
+        "icon": icon_name,
+        "on_click": lambda _ev=None: on_click(),
+    }, {})
+
+
+class MdMusicApp(Component):
+    """音乐：iTunes 搜索 + 播放队列 + 封面/进度 + 播放控制。"""
+
+    name = "MdMusicApp"
+    props = {"on_open": None}
+
+    @staticmethod
+    def setup(props, ctx):
+        from . import music
+        music.get_state()
+        handle = _register_tick(music.tick_poll)
+        if handle is not None:
+            ctx.on_cleanup(lambda: _unregister_tick(handle))
+        return {}
+
+    @staticmethod
+    def build(r, props, slots):
+        from . import music
+        st = music.get_state()
+        root = _app_root(r)
+        root.add(_top_bar(r, "音乐", "large"))
+
+        content = r.element("view", {
+            "dir": "column", "w": "100%", "pad": 16, "gap": 12,
+        })
+
+        content.add(_label(r, lambda: "搜索（iTunes · 30 秒试听）",
+                           "labelLarge", "onSurfaceVariant"))
+        seeds = r.element("view", {"dir": "row", "w": "100%", "gap": 8})
+        for text in _MUSIC_SEEDS:
+            seeds.add(r.component_node("MdButton", {
+                "label": text, "variant": "tonal",
+                "on_click": lambda _ev=None, q=text: music.search(q),
+            }, {}))
+        content.add(seeds)
+
+        content.add(_label(r, music.status_text, "bodySmall", "onSurfaceVariant"))
+
+        cover_box = r.element("view", {"w": "100%", "h": 220, "radius": 28})
+
+        def paint_cover(canvas, box):
+            if box.w <= 0 or box.h <= 0:
+                return
+            canvas.round_rect(box.x, box.y, box.w, box.h, min(28, box.w / 2),
+                              theme_color("surfaceContainerHigh"))
+            image = st["cover"].value
+            if image and hasattr(canvas, "blit"):
+                try:
+                    canvas.blit(image[0], image[1], image[2],
+                                int(box.x), int(box.y), int(box.w), int(box.h))
+                except Exception:
+                    pass
+
+        cover_box.props["paint"] = paint_cover
+        # 封面变化时让 bind_attr 标记该节点脏区，下一帧重画。
+        r.bind_attr(cover_box, "_cover", lambda: st["cover"].value)
+        content.add(cover_box)
+
+        title = _label(r, lambda: music.current_field("title"), "headlineSmall",
+                       "onSurface")
+        title.props["size"] = 26
+        content.add(title)
+        content.add(_label(r, lambda: music.current_field("artist"), "bodyMedium",
+                           "onSurfaceVariant"))
+
+        progress = r.component_node("MdSlider", {
+            "value": 0.0, "min": 0.0, "max": 1.0, "step": 0.01,
+            "label": "播放进度", "on_change": lambda _value: None,
+        }, {})
+        r.bind_attr(progress, "value", music.progress_ratio)
+        content.add(progress)
+
+        times = r.element("view", {
+            "dir": "row", "w": "100%", "justify": "space-between",
+        })
+        times.add(_label(r, lambda: music.format_ms(
+            st["position_ms"].value), "labelSmall", "onSurfaceVariant"))
+        times.add(_label(r, lambda: music.format_ms(
+            st["duration_ms"].value), "labelSmall", "onSurfaceVariant"))
+        content.add(times)
+
+        controls = r.element("view", {
+            "dir": "row", "w": "100%", "justify": "space-evenly",
+            "align": "center", "pad": [0, 4],
+        })
+        controls.add(_music_icon_button(r, "skip_previous", music.prev_track))
+        play_frag = r.fragment()
+        r.bind_if(play_frag, [
+            (lambda: not st["playing"].value,
+             lambda: [_music_icon_button(r, "play_arrow", music.toggle)]),
+            (lambda: bool(st["playing"].value),
+             lambda: [_music_icon_button(r, "pause", music.toggle)]),
+        ])
+        controls.add(play_frag)
+        controls.add(_music_icon_button(r, "skip_next", music.next_track))
+        content.add(controls)
+
+        content.add(_label(r, lambda: "搜索结果", "titleSmall", "primary"))
+
+        empty_frag = r.fragment()
+        r.bind_if(empty_frag, [(lambda: not (st["queue"].value or []),
+                                lambda: [_label(r, lambda: "暂无搜索结果",
+                                                "bodyMedium", "onSurfaceVariant")])])
+        content.add(empty_frag)
+
+        rows = r.element("view", {"dir": "column", "w": "100%", "gap": 4})
+        list_frag = r.fragment()
+
+        def build_row(track, _index):
+            row = r.element("view", {
+                "dir": "row", "align": "center", "w": "100%", "h": 48,
+                "pad": [12, 0], "radius": 12,
+            })
+            r.bind_attr(row, "bg", lambda t=track: theme_color(
+                "secondaryContainer" if music.is_current(t.get("id"))
+                else "surface"))
+            col = r.element("view", {"dir": "column", "grow": 1, "gap": 2})
+            col.add(_label(r, lambda t=track: str(t.get("title", "")),
+                           "bodyLarge", "onSurface"))
+            col.add(_label(r, lambda t=track: str(t.get("artist", "")),
+                           "bodySmall", "onSurfaceVariant"))
+            row.add(col)
+            r.on(row, "click", lambda _ev=None, t=track: music.play_track(t))
+            return [row]
+
+        r.bind_for(list_frag, lambda: list(st["queue"].value or []),
+                   build_row, lambda track, i: track.get("id") or i)
+        rows.add(list_frag)
+        content.add(rows)
+
+        root.add(_scroll(r, content))
+        return [root]
+
+
 COMPONENTS = [
     MdSettingsApp, MdClockApp, MdGalleryApp, MdCalculatorApp,
     MdNotesApp, MdMessagesApp, MdMessageDetailApp, MdHealthApp, MdCalendarApp,
+    MdMusicApp,
 ]
 
 
