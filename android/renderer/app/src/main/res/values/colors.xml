@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 启动页配色：与 Python 侧 boot 遮罩一致，保证 Java→Python 交接无跳色。 -->
+    <color name="splash_bg">#0B0E13</color>
+    <color name="splash_logo">#D0BCFF</color>
+</resources>

@@ -130,6 +130,9 @@ class VaporShell(Component):
             schema = getattr(page_cls, "props", None) or {}
             if "on_select" in schema:
                 page_props.setdefault("on_select", lambda tid: open_route(str(tid)))
+            # 锁屏等可解锁页面：解锁后回到初始页（桌面）。
+            if "on_unlock" in schema:
+                page_props.setdefault("on_unlock", lambda ev=None: go_home())
             state["route"].value = route
             if route not in state["opened"]:
                 state["opened"].append(route)

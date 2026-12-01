@@ -58,6 +58,15 @@ def test_full_demo_smoke():
         app.unmount()
 
 
+def test_boot_animation_registered():
+    app = boot.build_app(width=360, height=800, routes=data.build_routes())
+    try:
+        # 首帧后入场动画（splash 遮罩淡出）应已挂到动画队列。
+        assert app._animations
+    finally:
+        app.unmount()
+
+
 def test_all_scenes_headless():
     routes = data.build_routes()
     for scene in _EXPECTED:

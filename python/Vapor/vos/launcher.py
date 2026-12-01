@@ -106,11 +106,17 @@ class MdLockScreen(Component):
 
     @staticmethod
     def build(r, props, slots):
-        root = r.element("view", {"dir": "column", "gap": 20, "padding": [0, 16]})
+        # 外层铺满并提供量测尺寸；内层绝对定位，拖动/滑出时通过 props["y"] 位移。
+        root = r.element("view", {"w": "100%", "h": "100%"})
         r.bind_attr(root, "bg", lambda: theme_color("surface"))
+        content = r.element("view", {
+            "dir": "column", "gap": 20, "padding": [0, 16],
+            "absolute": True, "x": 0, "y": 0, "w": "100%", "h": "100%",
+        })
+        root.add(content)
 
         # 顶部状态栏（只读复用文档 2）。
-        root.add(r.component_node("MdStatusBar", {
+        content.add(r.component_node("MdStatusBar", {
             "time": props.get("time", ""),
             "dark": False,
         }, {}))
@@ -118,17 +124,17 @@ class MdLockScreen(Component):
         clock_style = type_style("displayLarge", emphasized=True, lang="zh")
         clock = _text(r, lambda: props.get("time", ""), clock_style,
                       lambda: theme_color("onSurface"), align="center")
-        root.add(clock)
-        root.add(_text(r, lambda: props.get("date", ""),
-                       type_style("titleMedium", lang="zh"),
-                       lambda: theme_color("onSurfaceVariant"), align="center"))
+        content.add(clock)
+        content.add(_text(r, lambda: props.get("date", ""),
+                          type_style("titleMedium", lang="zh"),
+                          lambda: theme_color("onSurfaceVariant"), align="center"))
 
         # 通知预览（复用 MdNotification 的数据结构）。
         notes = r.element("view", {"dir": "column", "gap": 8})
         for item in _as_list(props.get("notifications")):
             data = dict(item) if hasattr(item, "items") else {"title": str(item)}
             notes.add(r.component_node("MdNotification", data, {}))
-        root.add(notes)
+        content.add(notes)
 
         # widget 槽位（占位契约，只提供布局与回调）。
         widget_nodes = []
@@ -154,7 +160,7 @@ class MdLockScreen(Component):
             r.on(slot, "click", lambda c=make_widget_click(): (lambda e=None: c(e)))
             set_a11y(slot, role="button", label="widget")
             widget_nodes.append(slot)
-            root.add(slot)
+            content.add(slot)
 
         # 底部手势提示。
         hint = r.element("view", {"dir": "row", "align": "center",
@@ -162,14 +168,13 @@ class MdLockScreen(Component):
         pill = r.element("view", {"w": 108, "h": 4, "radius": 2})
         r.bind_attr(pill, "bg", lambda: theme_color("onSurfaceVariant"))
         hint.add(pill)
-        root.add(hint)
+        content.add(hint)
 
         threshold = _num(props.get("height"), 800) * 0.2
         gesture = {"dy": 0.0, "unlocked": False}
 
         def apply_offset():
-            dy = gesture["dy"]
-            root.props["y"] = dy
+            content.props["y"] = gesture["dy"]
             box = getattr(root, "box", None)
             if box is not None and box.w > 0:
                 queue_dirty(box.x, box.y, box.w, box.h)
@@ -179,15 +184,45 @@ class MdLockScreen(Component):
             apply_offset()
 
         def on_dragend(ev):
+            app = getattr(r, "app", None)
+            start_y = gesture["dy"]
             if -gesture["dy"] > threshold:
                 gesture["unlocked"] = True
-                apply_offset()
-                callback = props.get("on_unlock")
-                if callable(callback):
-                    callback(ev)
+                box = getattr(root, "box", None)
+                screen_h = float(box.h) if box is not None and box.h > 0 \
+                    else float(props.get("height", 800))
+                # 继续上滑出屏，动画结束再切场景（避免硬切打断动画）。
+                target = -screen_h
+
+                def frame(t):
+                    gesture["dy"] = start_y + (target - start_y) * t
+                    apply_offset()
+
+                def done():
+                    callback = props.get("on_unlock")
+                    if callable(callback):
+                        callback(ev)
+
+                if app is not None and hasattr(app, "spring"):
+                    app.spring(0.28, frame, on_done=done, kind="spatial")
+                else:
+                    gesture["dy"] = target
+                    apply_offset()
+                    done()
             else:
-                gesture["dy"] = 0.0
-                apply_offset()
+                # 未过阈值：spring 回弹归零，替代硬归零。
+                def frame(t):
+                    gesture["dy"] = start_y * (1.0 - t)
+                    apply_offset()
+
+                def done():
+                    gesture["dy"] = 0.0
+                    apply_offset()
+
+                if app is not None and hasattr(app, "spring"):
+                    app.spring(0.24, frame, on_done=done)
+                else:
+                    done()
 
         r.on(root, "drag", lambda: on_drag)
         r.on(root, "dragend", lambda: on_dragend)

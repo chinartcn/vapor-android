@@ -1,6 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 启动页背景：纯色，覆盖解压/初始化阶段，避免系统默认白屏闪烁。
-     SurfaceView 创建后会自动盖住本背景，首帧上屏即不可见。 -->
+<!-- 启动页背景：纯色 + 居中品牌圆，覆盖解压/初始化阶段，避免系统默认白屏闪烁。
+     只画简单 shape，不引入位图，避免拖慢冷启动。
+     SurfaceView 首帧上屏后由 Python boot 动画接管淡出。 -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:drawable="@android:color/black" />
+    <item android:drawable="@color/splash_bg" />
+    <item android:gravity="center">
+        <shape android:shape="oval">
+            <size android:width="96dp" android:height="96dp" />
+            <solid android:color="@color/splash_logo" />
+        </shape>
+    </item>
 </layer-list>

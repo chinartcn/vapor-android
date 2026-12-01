@@ -160,10 +160,71 @@ def build_app(width=None, height=None, *, seed=None, dark=None,
         use_native=use_native, dirty_rects=True,
     )
     app.mount()
+    _play_boot_animation(app)
     _install_launch_route(app)
     if _env_bool("VAPOR_OS_NOTIFY_DEMO"):
         _send_demo_notification()
     return app
+
+
+def _play_boot_animation(app) -> None:
+    """首帧后的入场：splash 色遮罩 + 居中 logo 淡出，露出桌面。
+
+    Java splash 负责初始化期；这里接管"首帧到桌面"，总时长 < 0.4s。
+    遮罩用 paint 回调自绘（opacity 不向子节点级联），弹簧 effects 无过冲。
+    """
+    renderer = getattr(app, "renderer", None)
+    root = getattr(app, "root", None)
+    if renderer is None or root is None:
+        return
+    try:
+        shell_view = root.children[0]
+        from Vapor.ui.dirty import ledger
+    except Exception:
+        return
+    overlay = renderer.element("view", {
+        "absolute": True, "x": 0, "y": 0, "w": "100%", "h": "100%",
+    })
+    # 与 Android splash 背景/品牌圆同色，保证 Java→Python 交接无跳色。
+    splash = 0x0B0E13
+    logo = 0xD0BCFF
+    state = {"alpha": 1.0}
+
+    def paint(canvas, box):
+        if box.w <= 0 or box.h <= 0:
+            return
+        a = max(0.0, min(1.0, state["alpha"]))
+        if a <= 0.0:
+            return
+        alpha = int(round(a * 255))
+        canvas.fill_rect(box.x, box.y, box.w, box.h, (splash & 0xFFFFFF) | (alpha << 24))
+        side = int(min(box.w, box.h) * 0.22)
+        if side >= 2:
+            canvas.disc(int(box.x + box.w / 2), int(box.y + box.h / 2),
+                        side // 2, (logo & 0xFFFFFF) | (alpha << 24))
+
+    overlay.props["paint"] = paint
+    try:
+        shell_view.add(overlay)
+    except Exception:
+        return
+
+    def frame(t):
+        state["alpha"] = 1.0 - t
+        ledger.mark_full()
+
+    def done():
+        state["alpha"] = 0.0
+        try:
+            overlay.remove()
+        except Exception:
+            try:
+                overlay.dispose()
+            except Exception:
+                pass
+        ledger.mark_full()
+
+    app.spring(0.36, frame, on_done=done, kind="effects")
 
 
 def _install_launch_route(app) -> None:
