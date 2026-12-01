@@ -112,13 +112,33 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
     public static String decodeUrlToRgba(String urlStr, int maxSide) {
         HttpURLConnection conn = null;
         try {
+            if (maxSide <= 0) maxSide = 512;
             URL url = new URL(urlStr);
+            // 第一遍只读尺寸，算 inSampleSize，避免大图按原尺寸整张解码。
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
             conn = (HttpURLConnection) url.openConnection();
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(8000);
-            Bitmap bmp;
             try (InputStream in = conn.getInputStream()) {
-                bmp = BitmapFactory.decodeStream(in);
+                BitmapFactory.decodeStream(in, null, bounds);
+            } finally {
+                conn.disconnect();
+                conn = null;
+            }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return "";
+            int sample = 1;
+            int longSide = Math.max(bounds.outWidth, bounds.outHeight);
+            while (longSide / (sample * 2) >= maxSide) sample *= 2;
+
+            Bitmap bmp;
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(8000);
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            try (InputStream in = conn.getInputStream()) {
+                bmp = BitmapFactory.decodeStream(in, null, opts);
             }
             if (bmp == null) return "";
             float s = Math.min(1f, (float) maxSide / Math.max(bmp.getWidth(), bmp.getHeight()));

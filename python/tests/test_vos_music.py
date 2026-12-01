@@ -85,6 +85,40 @@ def test_play_initializes_preview_duration(monkeypatch):
     assert music.progress_ratio() == 0.0
 
 
+def test_reset_state_stops_search_watch(monkeypatch):
+    """reset_state 必须停掉旧的 watch，否则每次重置都会累积 effect。"""
+    stops = []
+    real_watch = music.core.watch
+
+    def tracking_watch(source, cb, **kwargs):
+        stop = real_watch(source, cb, **kwargs)
+
+        def tracked():
+            stops.append(True)
+            stop()
+        return tracked
+
+    monkeypatch.setattr(music.core, "watch", tracking_watch)
+
+    music._ensure_search_ref()
+    assert music._search_stop is not None
+
+    music.reset_state()
+
+    assert stops == [True]
+    assert music._search_stop is None
+
+
+def test_search_empty_query_skips_request(monkeypatch):
+    calls = []
+    monkeypatch.setattr(music, "_fetch", lambda q: calls.append(q) or [])
+    state = music.get_state()
+
+    assert music.search("   ") is None
+    assert state["query"].value == ""
+    assert calls == []
+
+
 def test_parse_itunes_invalid_json_returns_empty():
     assert music.parse_itunes("") == []
     assert music.parse_itunes("not json") == []

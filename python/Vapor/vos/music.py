@@ -21,6 +21,7 @@ _HOST = "com/vapor/RendererActivity"
 
 _state = None
 _search_ref = None
+_search_stop = None     # core.watch 的停止函数，reset_state 时必须调用
 _cover_gen = 0
 _tick_app = None
 
@@ -45,7 +46,10 @@ def get_state():
 
 def reset_state():
     """清空模块状态（测试隔离 / 诊断用）。"""
-    global _state, _search_ref, _cover_gen, _tick_app
+    global _state, _search_ref, _search_stop, _cover_gen, _tick_app
+    if _search_stop is not None:
+        _search_stop()
+        _search_stop = None
     _state = None
     _search_ref = None
     _cover_gen = 0
@@ -141,19 +145,22 @@ def _on_results(new_value, _old):
 
 
 def _ensure_search_ref():
-    global _search_ref
+    global _search_ref, _search_stop
     if _search_ref is None:
         _search_ref = core.async_ref(_fetch, default=[])
-        core.watch(lambda: _search_ref.value, _on_results)
+        _search_stop = core.watch(lambda: _search_ref.value, _on_results)
     return _search_ref
 
 
 def search(query: str):
     """按关键词搜索；快速连续搜索只认最后一次结果。"""
+    q = str(query or "").strip()
     st = get_state()
-    st["query"].value = str(query or "")
+    st["query"].value = q
+    if not q:                       # 空关键词不请求 iTunes（否则会返回默认热榜）
+        return None
     ref = _ensure_search_ref()
-    ref.reload(st["query"].value)
+    ref.reload(q)
     return ref
 
 
