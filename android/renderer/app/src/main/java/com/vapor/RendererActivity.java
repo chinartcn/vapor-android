@@ -263,9 +263,13 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
         final String appDir = new File(files, "app").getAbsolutePath();
         final String privateDir = files.getAbsolutePath();
 
-        if (initialized && nativeIsReady()) {
-            // 切回前台：不重起 initThread、不重跑 main.py，只快速恢复 GL —— 重建
-            // window surface 并复用已有 context/着色器/纹理，随后立即上屏一帧消除黑屏。
+        // 只要原生 GL 已初始化就走 resume 快路径：覆盖「切回前台」与「BACK 后同进程重建
+        // Activity」两种情形。不能用实例字段 initialized —— 重建时新实例为 false 会误走
+        // nativeInit；但 Python 全进程只初始化一次、旧 app.run() 循环仍在跑，重复 init
+        // 不会重跑 main.py，导致新 Surface 永远没有帧（心跳超时）。
+        if (nativeIsReady()) {
+            // 不重起 initThread、不重跑 main.py，只快速恢复 GL —— 重建 window surface
+            // 并复用已有 context/着色器/纹理，把仍在运行的帧循环重新绑定到新 Surface。
             nativeResize(w, h);
             running = true;
             new Thread(() -> {
