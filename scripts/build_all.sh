@@ -201,10 +201,20 @@ done
 # 与 PyO3 扩展）原本 DT_NEEDED 指向 libpython3.15.so，需改写为 libvapor.so（其导出了 Py*）。
 if [ "${VAPOR_STATIC_PYTHON:-0}" = "1" ]; then
   echo "---------- [static] 改写 arm32 扩展 DT_NEEDED: libpython3.15.so -> libvapor.so ----------"
+  # patchelf 必须真正在 PATH 上；pip 装到前缀/用户 bin 时常见不在 PATH，导致改写静默失败。
+  # 统一收敛到持久前缀并加入 PATH，随后做硬校验，缺一不可。
+  PATCHELF_PREFIX="${VAPOR_PATCHELF_PREFIX:-/workspace/.pytools}"
+  if ! command -v patchelf >/dev/null 2>&1 && [ -x "$PATCHELF_PREFIX/bin/patchelf" ]; then
+    export PATH="$PATCHELF_PREFIX/bin:$PATH"
+  fi
   if ! command -v patchelf >/dev/null 2>&1; then
     echo "[info] 安装 patchelf（静态模式改写 DT_NEEDED 需要）"
-    python3 -m pip install -q patchelf || { echo "[FATAL] 需要 patchelf" >&2; exit 1; }
+    python3 -m pip install -q --prefix "$PATCHELF_PREFIX" patchelf \
+      || { echo "[FATAL] 需要 patchelf" >&2; exit 1; }
+    export PATH="$PATCHELF_PREFIX/bin:$PATH"
   fi
+  command -v patchelf >/dev/null 2>&1 || { echo "[FATAL] patchelf 不可用" >&2; exit 1; }
+
   rewrite_needed() {
     local d="$1" n=0 f
     [ -d "$d" ] || return 0
@@ -218,6 +228,18 @@ if [ "${VAPOR_STATIC_PYTHON:-0}" = "1" ]; then
   }
   rewrite_needed "$ASSETS_PY/stdlib/lib-dynload_arm32"
   rewrite_needed "$ASSETS_PY/pyext/armeabi-v7a"
+
+  # 硬校验：arm32 两处扩展不得再依赖 libpython3.15.so，否则真机 dlopen 必失败。
+  leftover="$(
+    for d in "$ASSETS_PY/stdlib/lib-dynload_arm32" "$ASSETS_PY/pyext/armeabi-v7a"; do
+      [ -d "$d" ] && find "$d" -type f -name '*.so' -exec patchelf --print-needed {} \; 2>/dev/null
+    done | grep -c '^libpython3.15.so$' || true
+  )"
+  if [ "${leftover:-0}" -ne 0 ]; then
+    echo "[FATAL] 静态模式下仍有 $leftover 个 arm32 扩展依赖 libpython3.15.so" >&2
+    exit 1
+  fi
+  echo "[static] 校验通过：arm32 扩展均指向 libvapor.so"
 fi
 
 echo "========== [7/7] 组装两个 APK（aapt2 + javac + d8 + aapt + apksigner） =========="
