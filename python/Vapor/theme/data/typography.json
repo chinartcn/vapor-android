@@ -23,21 +23,21 @@
     "labelSmall":     {"fontSize": 11, "lineHeight": 16, "fontWeight": 500, "letterSpacing": 0.5}
   },
   "emphasized": {
-    "displayLargeEmphasized":   {"fontSize": 57, "lineHeight": 64, "fontWeight": 500, "letterSpacing": -0.25},
-    "displayMediumEmphasized":  {"fontSize": 45, "lineHeight": 52, "fontWeight": 500, "letterSpacing": 0},
-    "displaySmallEmphasized":   {"fontSize": 36, "lineHeight": 44, "fontWeight": 500, "letterSpacing": 0},
-    "headlineLargeEmphasized":  {"fontSize": 32, "lineHeight": 40, "fontWeight": 500, "letterSpacing": 0},
-    "headlineMediumEmphasized": {"fontSize": 28, "lineHeight": 36, "fontWeight": 500, "letterSpacing": 0},
-    "headlineSmallEmphasized":  {"fontSize": 24, "lineHeight": 32, "fontWeight": 500, "letterSpacing": 0},
-    "titleLargeEmphasized":     {"fontSize": 22, "lineHeight": 28, "fontWeight": 500, "letterSpacing": 0},
-    "titleMediumEmphasized":    {"fontSize": 16, "lineHeight": 24, "fontWeight": 700, "letterSpacing": 0.15},
-    "titleSmallEmphasized":     {"fontSize": 14, "lineHeight": 20, "fontWeight": 700, "letterSpacing": 0.1},
-    "bodyLargeEmphasized":      {"fontSize": 16, "lineHeight": 24, "fontWeight": 500, "letterSpacing": 0.5},
-    "bodyMediumEmphasized":     {"fontSize": 14, "lineHeight": 20, "fontWeight": 500, "letterSpacing": 0.25},
-    "bodySmallEmphasized":      {"fontSize": 12, "lineHeight": 16, "fontWeight": 500, "letterSpacing": 0.4},
-    "labelLargeEmphasized":     {"fontSize": 14, "lineHeight": 20, "fontWeight": 700, "letterSpacing": 0.1},
-    "labelMediumEmphasized":    {"fontSize": 12, "lineHeight": 16, "fontWeight": 700, "letterSpacing": 0.5},
-    "labelSmallEmphasized":     {"fontSize": 11, "lineHeight": 16, "fontWeight": 700, "letterSpacing": 0.5}
+    "displayLargeEmphasized":   {"fontSize": 57, "lineHeight": 64, "fontWeight": 500, "letterSpacing": -0.25, "fontVariation": {"wght": 500}},
+    "displayMediumEmphasized":  {"fontSize": 45, "lineHeight": 52, "fontWeight": 500, "letterSpacing": 0, "fontVariation": {"wght": 500}},
+    "displaySmallEmphasized":   {"fontSize": 36, "lineHeight": 44, "fontWeight": 500, "letterSpacing": 0, "fontVariation": {"wght": 500}},
+    "headlineLargeEmphasized":  {"fontSize": 32, "lineHeight": 40, "fontWeight": 500, "letterSpacing": 0, "fontVariation": {"wght": 500}},
+    "headlineMediumEmphasized": {"fontSize": 28, "lineHeight": 36, "fontWeight": 500, "letterSpacing": 0, "fontVariation": {"wght": 500}},
+    "headlineSmallEmphasized":  {"fontSize": 24, "lineHeight": 32, "fontWeight": 500, "letterSpacing": 0, "fontVariation": {"wght": 500}},
+    "titleLargeEmphasized":     {"fontSize": 22, "lineHeight": 28, "fontWeight": 500, "letterSpacing": 0, "fontVariation": {"wght": 500}},
+    "titleMediumEmphasized":    {"fontSize": 16, "lineHeight": 24, "fontWeight": 700, "letterSpacing": 0.15, "fontVariation": {"wght": 700}},
+    "titleSmallEmphasized":     {"fontSize": 14, "lineHeight": 20, "fontWeight": 700, "letterSpacing": 0.1, "fontVariation": {"wght": 700}},
+    "bodyLargeEmphasized":      {"fontSize": 16, "lineHeight": 24, "fontWeight": 500, "letterSpacing": 0.5, "fontVariation": {"wght": 500}},
+    "bodyMediumEmphasized":     {"fontSize": 14, "lineHeight": 20, "fontWeight": 500, "letterSpacing": 0.25, "fontVariation": {"wght": 500}},
+    "bodySmallEmphasized":      {"fontSize": 12, "lineHeight": 16, "fontWeight": 500, "letterSpacing": 0.4, "fontVariation": {"wght": 500}},
+    "labelLargeEmphasized":     {"fontSize": 14, "lineHeight": 20, "fontWeight": 700, "letterSpacing": 0.1, "fontVariation": {"wght": 700}},
+    "labelMediumEmphasized":    {"fontSize": 12, "lineHeight": 16, "fontWeight": 700, "letterSpacing": 0.5, "fontVariation": {"wght": 700}},
+    "labelSmallEmphasized":     {"fontSize": 11, "lineHeight": 16, "fontWeight": 700, "letterSpacing": 0.5, "fontVariation": {"wght": 700}}
   },
   "compose_values": {
     "baseline": {

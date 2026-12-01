@@ -142,6 +142,16 @@ class Canvas:
         self._c.round_rect(x, y, w, h, radius, int(c))
         self._mark(x, y, w, h)
 
+    def blur_rect(self, x, y, w, h, radius):
+        x, y, w, h, radius = int(x), int(y), int(w), int(h), int(radius)
+        self._c.blur_rect(x, y, w, h, radius)
+        self._mark(x, y, w, h)
+
+    def squircle(self, x, y, w, h, radius, c, n=4.5):
+        x, y, w, h, radius = int(x), int(y), int(w), int(h), int(radius)
+        self._c.squircle(x, y, w, h, radius, int(c), float(n))
+        self._mark(x, y, w, h)
+
     def gradient(self, x, y, w, h, c1, c2, vertical=False):
         x, y, w, h = int(x), int(y), int(w), int(h)
         self._c.gradient(x, y, w, h, int(c1), int(c2), bool(vertical))

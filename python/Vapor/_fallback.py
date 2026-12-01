@@ -335,6 +335,45 @@ def blend(c1, c2, t):
 # Canvas（纯 Python 光栅化，语义同 Rust 版）
 # ---------------------------------------------------------------------------
 
+def _box_blur_h(plane, cw, ch, r):
+    """水平盒式模糊：越界采样钳到行首/行尾（与 Rust 版一致）。"""
+    win = 2 * r + 1
+    out = []
+    for y in range(ch):
+        row = plane[y]
+        new = [0] * cw
+        for x in range(cw):
+            s = 0
+            for k in range(-r, r + 1):
+                xi = x + k
+                if xi < 0:
+                    xi = 0
+                elif xi >= cw:
+                    xi = cw - 1
+                s += row[xi]
+            new[x] = (s + win // 2) // win
+        out.append(new)
+    return out
+
+
+def _box_blur_v(plane, cw, ch, r):
+    """垂直盒式模糊：语义同 `_box_blur_h`。"""
+    win = 2 * r + 1
+    out = [[0] * cw for _ in range(ch)]
+    for x in range(cw):
+        for y in range(ch):
+            s = 0
+            for k in range(-r, r + 1):
+                yi = y + k
+                if yi < 0:
+                    yi = 0
+                elif yi >= ch:
+                    yi = ch - 1
+                s += plane[yi][x]
+            out[y][x] = (s + win // 2) // win
+    return out
+
+
 class Canvas:
     def __init__(self, buf, width, height, scale=1.0, physical_width=0, physical_height=0):
         if width <= 0 or height <= 0:
@@ -549,6 +588,56 @@ class Canvas:
                 dy = 0
             inset = r - int(max(0, r * r - dy * dy) ** 0.5) if dy else 0
             self.fill_rect(x + inset, y + row, w - inset * 2, 1, color)
+
+    def blur_rect(self, x, y, w, h, radius):
+        """矩形内 3 次盒式模糊（近似高斯）；只改写矩形内部像素。"""
+        x, y, w, h = self._srect(int(x), int(y), int(w), int(h))
+        if radius <= 0:
+            return
+        r = int(round(radius * self._scale)) if self._scale != 1.0 else int(radius)
+        r = max(1, r)
+        x0, y0 = max(0, x), max(0, y)
+        x1, y1 = min(self._pw, x + w), min(self._ph, y + h)
+        cw, ch = x1 - x0, y1 - y0
+        if cw <= 0 or ch <= 0:
+            return
+        r = min(r, max(cw, ch) - 1) or 1
+        buf = self.buf
+        stride = self._pw
+        for c in range(4):
+            plane = [[buf[((y0 + yy) * stride + x0 + xx) * 4 + c]
+                      for xx in range(cw)] for yy in range(ch)]
+            for _ in range(3):
+                plane = _box_blur_h(plane, cw, ch, r)
+                plane = _box_blur_v(plane, cw, ch, r)
+            for yy in range(ch):
+                row = plane[yy]
+                base = (y0 + yy) * stride
+                for xx in range(cw):
+                    buf[(base + x0 + xx) * 4 + c] = row[xx]
+
+    def squircle(self, x, y, w, h, radius, color, n=4.5):
+        """超椭圆填充：r = min(w, h)/2；n <= 2 时等同圆角矩形。"""
+        x, y, w, h = int(x), int(y), int(w), int(h)
+        if w <= 0 or h <= 0:
+            return
+        if n <= 2.0:
+            self.round_rect(x, y, w, h, radius, color)
+            return
+        r = min(w, h) / 2.0
+        if r <= 0:
+            return
+        cx, cy = x + w / 2.0, y + h / 2.0
+        for row in range(h):
+            dy = y + row + 0.5 - cy
+            t = (abs(dy) / r) ** n
+            if t >= 1.0:
+                continue
+            half = r * (1.0 - t) ** (1.0 / n)
+            left = int(round(cx - half))
+            right = int(round(cx + half))
+            if right > left:
+                self.fill_rect(left, y + row, right - left, 1, color)
 
     def gradient(self, x, y, w, h, c1, c2, vertical=False):
         steps = h if vertical else w

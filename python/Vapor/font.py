@@ -44,6 +44,23 @@ def _canvas_geometry(canvas):
         pw, ph = canvas.width, canvas.height
     return scale, int(pw), int(ph)
 
+
+def _draw(raw, canvas, text, x, y, color, size, weight):
+    """绘制一行文本；weight>=600 时用物理像素偏移多次叠画近似粗体。"""
+    scale, pw, ph = _canvas_geometry(canvas)
+    px, py = float(x) * scale, float(y) * scale
+    ps = float(size) * scale
+    adv = raw.draw(canvas.address, canvas.length, pw, ph,
+                   str(text), px, py, ps, int(color))
+    if weight >= 600:
+        # 偏移量取物理像素：高 DPI 下按缩放取整，否则 1px，避免逻辑像素被重复放大。
+        off = max(1, int(round(scale))) if scale > 1 else 1
+        for dx, dy in ((off, 0), (0, off), (off, off)):
+            raw.draw(canvas.address, canvas.length, pw, ph,
+                     str(text), px + dx, py + dy, ps, int(color))
+    # 推进宽度仍取第一次绘制结果（逻辑像素），叠画不改变排版。
+    return adv / scale if scale > 0 else adv
+
 __all__ = [
     "FontUnavailable", "Font", "FontStack", "available",
     "load", "load_bytes", "system_fonts", "default_font",
@@ -160,14 +177,9 @@ class Font:
 
     # -- 绘制 --
 
-    def draw(self, canvas, text, x, y, color, size):
+    def draw(self, canvas, text, x, y, color, size, weight=400.0):
         """把一行文本画进 Canvas；y 是行顶部（逻辑像素）。返回推进宽度（逻辑）。"""
-        scale, pw, ph = _canvas_geometry(canvas)
-        adv = self.raw.draw(canvas.address, canvas.length, pw, ph,
-                            str(text), float(x) * scale, float(y) * scale,
-                            float(size) * scale, int(color))
-        # raw.draw 以物理 px 返回推进宽度，换算回逻辑像素供布局使用。
-        return adv / scale if scale > 0 else adv
+        return _draw(self.raw, canvas, text, x, y, color, size, weight)
 
     def __repr__(self):
         return f"Font({self.path}#{self.collection_index})"
@@ -203,13 +215,8 @@ class FontStack:
     def coverage(self, text) -> float:
         return float(self.raw.coverage(str(text)))
 
-    def draw(self, canvas, text, x, y, color, size):
-        scale, pw, ph = _canvas_geometry(canvas)
-        adv = self.raw.draw(canvas.address, canvas.length, pw, ph,
-                            str(text), float(x) * scale, float(y) * scale,
-                            float(size) * scale, int(color))
-        # raw.draw 以物理 px 返回推进宽度，换算回逻辑像素供布局使用。
-        return adv / scale if scale > 0 else adv
+    def draw(self, canvas, text, x, y, color, size, weight=400.0):
+        return _draw(self.raw, canvas, text, x, y, color, size, weight)
 
     def __len__(self):
         return len(self.fonts)
@@ -311,8 +318,8 @@ def install(font=None, defer=False) -> bool:
     if font is None:
         return False
 
-    def render(canvas, text, x, y, color, size):
-        return font.draw(canvas, text, x, y, color, size)
+    def render(canvas, text, x, y, color, size, weight=400.0):
+        return font.draw(canvas, text, x, y, color, size, weight)
 
     if defer:
         ui.defer_font(font, render)

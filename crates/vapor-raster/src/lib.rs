@@ -222,6 +222,141 @@ pub fn round_rect_impl(data: &mut [u8], w: i32, h: i32, x: i32, y: i32, rw: i32,
     }
 }
 
+/// 水平盒式模糊（单通道平面）：采样越界钳到行首/行尾，避免黑边。
+fn box_blur_h(src: &[u8], dst: &mut [u8], cw: usize, ch: usize, r: usize, prefix: &mut [u64]) {
+    let win = (2 * r + 1) as u64;
+    for y in 0..ch {
+        let row = &src[y * cw..y * cw + cw];
+        prefix[0] = 0;
+        for i in 0..cw {
+            prefix[i + 1] = prefix[i] + row[i] as u64;
+        }
+        let first = row[0] as u64;
+        let last = row[cw - 1] as u64;
+        for x in 0..cw {
+            let lo = x.saturating_sub(r);
+            let hi = (x + r).min(cw - 1);
+            let mut sum = prefix[hi + 1] - prefix[lo];
+            // 越界样本重复边缘像素（clamp），而非丢弃，保证窗口权重恒为 2r+1。
+            sum += (r.saturating_sub(x) as u64) * first;
+            sum += ((x + r + 1).saturating_sub(cw) as u64) * last;
+            dst[y * cw + x] = ((sum + win / 2) / win) as u8;
+        }
+    }
+}
+
+/// 垂直盒式模糊（单通道平面）：语义同 `box_blur_h`。
+fn box_blur_v(src: &[u8], dst: &mut [u8], cw: usize, ch: usize, r: usize, prefix: &mut [u64]) {
+    let win = (2 * r + 1) as u64;
+    for x in 0..cw {
+        prefix[0] = 0;
+        for yy in 0..ch {
+            prefix[yy + 1] = prefix[yy] + src[yy * cw + x] as u64;
+        }
+        let first = src[x] as u64;
+        let last = src[(ch - 1) * cw + x] as u64;
+        for yy in 0..ch {
+            let lo = yy.saturating_sub(r);
+            let hi = (yy + r).min(ch - 1);
+            let mut sum = prefix[hi + 1] - prefix[lo];
+            sum += (r.saturating_sub(yy) as u64) * first;
+            sum += ((yy + r + 1).saturating_sub(ch) as u64) * last;
+            dst[yy * cw + x] = ((sum + win / 2) / win) as u8;
+        }
+    }
+}
+
+/// 矩形区域模糊：3 次可分离盒式模糊近似高斯。
+///
+/// 只改写矩形内部像素；采样越界时钳到矩形边缘，因此不会把外部像素吸进来，
+/// 也不会在边缘压暗。alpha 通道与颜色通道一起模糊（不做混合）。
+/// TODO: 性能敏感场景可换成 GPU FBO 双 pass 高斯，本实现保持 CPU 兜底。
+pub fn blur_rect_impl(
+    data: &mut [u8],
+    w: i32,
+    h: i32,
+    x: i32,
+    y: i32,
+    rw: i32,
+    rh: i32,
+    radius: i32,
+) {
+    if radius <= 0 || rw <= 0 || rh <= 0 || w <= 0 || h <= 0 {
+        return;
+    }
+    let x0 = x.max(0);
+    let y0 = y.max(0);
+    let x1 = (x + rw).min(w);
+    let y1 = (y + rh).min(h);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let cw = (x1 - x0) as usize;
+    let ch = (y1 - y0) as usize;
+    let n = cw * ch;
+    let r = (radius as usize).min(cw.max(ch) - 1).max(1);
+    let mut plane = vec![0u8; n];
+    let mut tmp = vec![0u8; n];
+    let mut prefix = vec![0u64; cw.max(ch) + 1];
+    for c in 0..4usize {
+        for yy in 0..ch {
+            for xx in 0..cw {
+                plane[yy * cw + xx] = data[idx(x0 + xx as i32, y0 + yy as i32, w) + c];
+            }
+        }
+        for _ in 0..3 {
+            box_blur_h(&plane, &mut tmp, cw, ch, r, &mut prefix);
+            box_blur_v(&tmp, &mut plane, cw, ch, r, &mut prefix);
+        }
+        for yy in 0..ch {
+            for xx in 0..cw {
+                data[idx(x0 + xx as i32, y0 + yy as i32, w) + c] = plane[yy * cw + xx];
+            }
+        }
+    }
+}
+
+/// 超椭圆（squircle）填充：|dx/r|^n + |dy/r|^n = 1，r = min(rw, rh)/2。
+/// n <= 2 时退化为圆角矩形，保证与 `round_rect_impl` 像素一致。
+pub fn squircle_impl(
+    data: &mut [u8],
+    w: i32,
+    h: i32,
+    x: i32,
+    y: i32,
+    rw: i32,
+    rh: i32,
+    n: f64,
+    color: u32,
+) {
+    if rw <= 0 || rh <= 0 {
+        return;
+    }
+    let r = rw.min(rh) as f64 / 2.0;
+    if !n.is_finite() || n <= 2.0 {
+        round_rect_impl(data, w, h, x, y, rw, rh, r as i32, color);
+        return;
+    }
+    if r <= 0.0 {
+        return;
+    }
+    let cx = x as f64 + rw as f64 / 2.0;
+    let cy = y as f64 + rh as f64 / 2.0;
+    for row in 0..rh {
+        let dy = (y + row) as f64 + 0.5 - cy;
+        let t = (dy.abs() / r).powf(n);
+        if t >= 1.0 {
+            continue;
+        }
+        let half = r * (1.0 - t).powf(1.0 / n);
+        let left = (cx - half).round() as i32;
+        let right = (cx + half).round() as i32;
+        if right > left {
+            fill_rect_impl(data, w, h, left, y + row, right - left, 1, color);
+        }
+    }
+}
+
 pub fn gradient_impl(
     data: &mut [u8],
     w: i32,
@@ -550,6 +685,38 @@ impl Canvas {
         let radius = self.scale_pt(radius);
         with_pixels(self.addr, self.len, |data| {
             round_rect_impl(data, cw, ch, x, y, w, h, radius, color)
+        })
+    }
+
+    #[pyo3(signature = (x, y, w, h, radius))]
+    fn blur_rect(&self, x: i32, y: i32, w: i32, h: i32, radius: i32) -> PyResult<()> {
+        if radius <= 0 {
+            return Ok(());
+        }
+        let (cw, ch) = (self.pw, self.ph);
+        let (x, y, w, h) = self.scale_rect(x, y, w, h);
+        let radius = if self.scale == 1.0 {
+            radius
+        } else {
+            ((radius as f32 * self.scale).round() as i32).max(1)
+        };
+        with_pixels(self.addr, self.len, |data| {
+            blur_rect_impl(data, cw, ch, x, y, w, h, radius)
+        })
+    }
+
+    #[pyo3(signature = (x, y, w, h, radius, color, n=4.5))]
+    fn squircle(&self, x: i32, y: i32, w: i32, h: i32, radius: i32, color: u32, n: f64) -> PyResult<()> {
+        let (cw, ch) = (self.pw, self.ph);
+        let (x, y, w, h) = self.scale_rect(x, y, w, h);
+        let radius = self.scale_pt(radius);
+        with_pixels(self.addr, self.len, |data| {
+            if n > 2.0 {
+                squircle_impl(data, cw, ch, x, y, w, h, n, color)
+            } else {
+                // n <= 2：直接按圆角矩形绘制，与 round_rect 像素完全一致。
+                round_rect_impl(data, cw, ch, x, y, w, h, radius, color)
+            }
         })
     }
 
