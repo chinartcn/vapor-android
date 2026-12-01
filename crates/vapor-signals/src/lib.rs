@@ -759,8 +759,9 @@ impl EffectHandle {
 impl Drop for EffectHandle {
     fn drop(&mut self) {
         if !self.owns {
-            // 缓存包装句柄：只解绑，不回收别人的节点。
-            self.id.store(NONE, Ordering::Relaxed);
+            // 包装句柄不拥有节点，且与原始 owns 句柄共享哨兵 Arc。
+            // 绝不能在此 store(NONE)：会反向作废原始句柄，导致节点永不回收。
+            // 失效统一由 recycle_node 中的 tok.store(NONE) 完成。
             return;
         }
         if let Some(id) = self.take_id() {
@@ -893,7 +894,7 @@ impl ScopeHandle {
                 if let Some(v) = node.scheduler.take() {
                     held.push(v);
                 }
-                // 包装句柄 Drop 只置哨兵，不访问 arena，可在借用内释放。
+                // 包装句柄 Drop 不访问 arena、不改哨兵，可在借用内释放。
                 node.handle.take();
             }
             held
@@ -1040,5 +1041,16 @@ mod recycle_tests {
             assert!(a.pending.is_empty(), "重复入队也应全部清除");
             assert_eq!(a.alloc_node(F_SIGNAL), id);
         });
+    }
+
+    #[test]
+    fn wrapper_drop_does_not_invalidate_owner_sentinel() {
+        let id = 42u32;
+        let tok = Arc::new(AtomicU32::new(id));
+        let owner = EffectHandle { id: tok.clone(), owns: true };
+        let wrapper = EffectHandle { id: tok, owns: false };
+        assert_eq!(owner.cur_id(), Some(id));
+        drop(wrapper);
+        assert_eq!(owner.cur_id(), Some(id), "包装句柄 drop 不得作废原始句柄");
     }
 }

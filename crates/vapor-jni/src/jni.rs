@@ -313,11 +313,18 @@ fn normalize_type(c: char) -> char {
     }
 }
 
-/// 从数组签名（如 "[F"）解析元素类型码；引用数组归为对象数组 'o'。
+/// 从完整方法签名（如 "()[F"）解析返回数组的元素类型码；非数组/对象数组归为 'o'。
 fn array_elem_kind(sig: &str) -> char {
-    let c = sig.trim_start_matches('[').chars().next().unwrap_or('I');
-    match c {
-        'Z' | 'B' | 'C' | 'S' | 'I' | 'J' | 'F' | 'D' => normalize_type(c),
+    let ret = match sig.rfind(')') {
+        Some(p) => &sig[p + 1..],
+        None => return 'o',
+    };
+    let desc = match ret.strip_prefix('[') {
+        Some(d) => d,
+        None => return 'o',
+    };
+    match desc.chars().next().unwrap_or('L') {
+        c @ ('Z' | 'B' | 'C' | 'S' | 'I' | 'J' | 'F' | 'D') => normalize_type(c),
         _ => 'o',
     }
 }
@@ -957,6 +964,14 @@ pub fn shutdown_clear() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn array_elem_kind_from_method_signature() {
+        assert_eq!(array_elem_kind("()[F"), 'f');
+        assert_eq!(array_elem_kind("([I)[J"), 'j');
+        assert_eq!(array_elem_kind("()[Ljava/lang/String;"), 'o');
+        assert_eq!(array_elem_kind("()I"), 'o');
+    }
 
     #[test]
     fn float_result_keeps_fraction() {
