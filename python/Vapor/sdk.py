@@ -13,7 +13,9 @@
 
 from __future__ import annotations
 
+import base64
 import json
+import os
 
 from . import _native
 
@@ -23,7 +25,7 @@ __all__ = [
     "SdkUnavailable", "available", "capabilities", "bind", "call", "find_class",
     "call_static", "call_method", "new_object", "get_string", "release",
     "Toast", "Vibrator", "Clipboard", "Device", "Battery", "Intent", "Prefs",
-    "Context", "AndroidLog", "PackageInfo",
+    "Context", "AndroidLog", "PackageInfo", "Storage", "launch_route",
     "Permissions", "Location", "Telephony", "Notifications",
 ]
 
@@ -208,6 +210,22 @@ class Context:
         return str(res.get("v") or "")
 
 
+def launch_route() -> str:
+    """取出并清空通知冷/热启动带来的目标路由；无则返回空串。
+
+    宿主 Activity 在 onCreate/onNewIntent 里把 Intent extra 存进静态字段，
+    由 ``consumePendingRoute`` 读取后清零，保证同一条通知只导航一次。
+    """
+    if not available():
+        return ""
+    try:
+        cls = find_class("com/vapor/RendererActivity")
+        res = call_static(cls, "consumePendingRoute", "()Ljava/lang/String;", [], ret="l")
+        return str(res.get("v") or "")
+    except Exception:
+        return ""
+
+
 # ---------------------------------------------------------------------------
 # 高层封装
 # ---------------------------------------------------------------------------
@@ -327,6 +345,48 @@ class Notifications:
 
     CHANNEL_ID = "vapor"
     CHANNEL_NAME = "Vapor"
+    # 宿主渲染 Activity（点击通知时 PendingIntent 直接拉起的类）。
+    HOST_ACTIVITY = "com/vapor/RendererActivity"
+    EXTRA_ROUTE = "vapor_route"
+
+    @staticmethod
+    def _set_content_intent(builder, route: str, nid: int, ctx) -> None:
+        """给通知挂 PendingIntent：点击后拉起宿主 Activity 并带上目标 route。"""
+        intent_cls = find_class("android/content/Intent")
+        activity_cls = find_class(Notifications.HOST_ACTIVITY)
+        intent = new_object(
+            intent_cls, "(Landroid/content/Context;Ljava/lang/Class;)V",
+            [arg_obj(ctx), arg_obj(activity_cls)],
+        )["handle"]
+        try:
+            call_method(
+                intent, "putExtra",
+                "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
+                [arg_str(Notifications.EXTRA_ROUTE), arg_str(route)], ret="o",
+            )
+            # SINGLE_TOP | CLEAR_TOP：已在前台时复用实例，不叠新 Activity。
+            call_method(intent, "setFlags", "(I)Landroid/content/Intent;",
+                        [arg_int(0x24000000)], ret="o")
+            pi_cls = find_class("android/app/PendingIntent")
+            # Android 12+ 必须显式 IMMUTABLE；UPDATE_CURRENT 让重复通知刷新 extra。
+            pi = call_static(
+                pi_cls, "getActivity",
+                "(Landroid/content/Context;ILandroid/content/Intent;I)"
+                "Landroid/app/PendingIntent;",
+                [arg_obj(ctx), arg_int(nid), arg_obj(intent),
+                 arg_int(0x0C000000)], ret="o",
+            )["handle"]
+            try:
+                call_method(
+                    builder, "setContentIntent",
+                    "(Landroid/app/PendingIntent;)Landroid/app/Notification$Builder;",
+                    [arg_obj(pi)], ret="o",
+                )
+            finally:
+                release(pi)
+        finally:
+            release(activity_cls)
+            release(intent)
 
     @staticmethod
     def _ensure_channel(manager) -> None:
@@ -342,7 +402,8 @@ class Notifications:
             release(channel)
 
     @staticmethod
-    def notify(title: str, text: str = "", nid: int = 1) -> bool:
+    def notify(title: str, text: str = "", nid: int = 1,
+               route: str = None) -> bool:
         if not Permissions.check(Permissions.POST_NOTIFICATIONS):
             if not Permissions.ensure(Permissions.POST_NOTIFICATIONS):
                 return False
@@ -365,6 +426,12 @@ class Notifications:
                 icon = get_static_field("android/R$drawable", "stat_notify_chat", "I").get("v")
                 call_method(builder, "setSmallIcon", "(I)Landroid/app/Notification$Builder;",
                             [arg_int(int(icon or 17301620))], ret="o")
+                if route:
+                    try:
+                        Notifications._set_content_intent(builder, str(route), int(nid), ctx)
+                    except Exception:
+                        # 点击跳转属于增强能力：挂 PendingIntent 失败不应导致通知发不出去。
+                        pass
                 notif = call_method(builder, "build", "()Landroid/app/Notification;", [], ret="o")["handle"]
                 try:
                     call_method(manager, "notify", "(ILandroid/app/Notification;)V",
@@ -594,6 +661,131 @@ class Prefs:
         )
         call_method(editor, "apply", "()V", [], ret="v")
         release(editor)
+
+
+def _array_length(handle) -> int:
+    res = _call(op="array_length", target=int(handle))
+    return int(res.get("v") or 0)
+
+
+def _array_get(handle, index: int):
+    """取对象数组元素，返回新句柄（0 表示 null / 读失败）。"""
+    res = _call(op="get_array", target=int(handle), index=int(index))
+    return res.get("handle") or 0
+
+
+class Storage:
+    """应用私有文件存储：基于 ``Context.getFilesDir()`` 的读写/追加/删除/列举。
+
+    所有文件名都落在 app 沙箱内（``/data/data/<pkg>/files``），不污染外部存储。
+    字符串走 UTF-8；字节走 Base64 过桥，避免逐字节 JNI 往返。
+    """
+
+    ENCODING = "UTF-8"
+
+    @staticmethod
+    def files_dir() -> str:
+        ctx = Context.get()
+        f = call_method(ctx, "getFilesDir", "()Ljava/io/File;", [], ret="o")["handle"]
+        try:
+            return str(call_method(f, "getAbsolutePath", "()Ljava/lang/String;", [], ret="l").get("v") or "")
+        finally:
+            release(f)
+
+    @staticmethod
+    def _path(name: str) -> str:
+        return os.path.join(Storage.files_dir(), str(name))
+
+    @staticmethod
+    def write(name: str, data: bytes) -> None:
+        """写入字节，覆盖已有内容。"""
+        blob = base64.b64encode(bytes(data)).decode("ascii")
+        b64_cls = find_class("android/util/Base64")
+        arr = call_static(b64_cls, "decode", "(Ljava/lang/String;I)[B",
+                          [arg_str(blob), arg_int(0)], ret="o")["handle"]
+        fos_cls = find_class("java/io/FileOutputStream")
+        fos = new_object(fos_cls, "(Ljava/lang/String;)V",
+                         [arg_str(Storage._path(name))])["handle"]
+        try:
+            call_method(fos, "write", "([B)V", [arg_obj(arr)], ret="v")
+        finally:
+            call_method(fos, "close", "()V", [], ret="v")
+            release(fos)
+            release(arr)
+            release(b64_cls)
+            release(fos_cls)
+
+    @staticmethod
+    def read(name: str) -> bytes:
+        """读取整个文件；不存在时抛 SdkUnavailable。"""
+        file_cls = find_class("java/io/File")
+        f = new_object(file_cls, "(Ljava/lang/String;)V",
+                       [arg_str(Storage._path(name))])["handle"]
+        try:
+            path = call_method(f, "toPath", "()Ljava/nio/file/Path;", [], ret="o")["handle"]
+            try:
+                files_cls = find_class("java/nio/file/Files")
+                arr = call_static(files_cls, "readAllBytes",
+                                  "(Ljava/nio/file/Path;)[B", [arg_obj(path)], ret="o")["handle"]
+                try:
+                    b64_cls = find_class("android/util/Base64")
+                    blob = call_static(b64_cls, "encodeToString", "([BI)Ljava/lang/String;",
+                                       [arg_obj(arr), arg_int(2)], ret="l").get("v") or ""
+                    return base64.b64decode(blob)
+                finally:
+                    release(arr)
+                    release(b64_cls)
+            finally:
+                release(path)
+        finally:
+            release(f)
+            release(file_cls)
+
+    @staticmethod
+    def write_text(name: str, text: str) -> None:
+        Storage.write(name, str(text).encode(Storage.ENCODING))
+
+    @staticmethod
+    def read_text(name: str) -> str:
+        return Storage.read(name).decode(Storage.ENCODING, errors="replace")
+
+    @staticmethod
+    def delete(name: str) -> bool:
+        file_cls = find_class("java/io/File")
+        f = new_object(file_cls, "(Ljava/lang/String;)V",
+                       [arg_str(Storage._path(name))])["handle"]
+        try:
+            res = call_method(f, "delete", "()Z", [], ret="z")
+            return bool(res.get("v") or False)
+        finally:
+            release(f)
+            release(file_cls)
+
+    @staticmethod
+    def list() -> list:
+        file_cls = find_class("java/io/File")
+        d = new_object(file_cls, "(Ljava/lang/String;)V",
+                       [arg_str(Storage.files_dir())])["handle"]
+        try:
+            arr = call_method(d, "list", "()[Ljava/lang/String;", [], ret="o")["handle"]
+            if not arr:
+                return []
+            try:
+                out = []
+                for i in range(_array_length(arr)):
+                    h = _array_get(arr, i)
+                    if not h:
+                        continue
+                    try:
+                        out.append(get_string(h))
+                    finally:
+                        release(h)
+                return out
+            finally:
+                release(arr)
+        finally:
+            release(d)
+            release(file_cls)
 
 
 class PackageInfo:

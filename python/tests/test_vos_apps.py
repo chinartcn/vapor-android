@@ -165,6 +165,60 @@ def test_shell_route_callback():
     assert routes == {"home": PageA, "b": PageB}
 
 
+def test_shell_navigator_stack_back_and_lifecycle():
+    events = []
+
+    class PageA(vos.shell.Component):
+        name = "ShellStackA"
+        props = {"on_open": None}
+
+        @staticmethod
+        def build(r, props, slots):
+            return [r.text("A")]
+
+        def on_show(self):
+            events.append("A:show")
+
+        def on_hide(self):
+            events.append("A:hide")
+
+    class PageB(vos.shell.Component):
+        name = "ShellStackB"
+        props = {"on_open": None}
+
+        @staticmethod
+        def build(r, props, slots):
+            return [r.text("B")]
+
+        def on_show(self):
+            events.append("B:show")
+
+        def on_hide(self):
+            events.append("B:hide")
+
+    r = Renderer()
+    root = vos.shell.VaporShell.instantiate(
+        r, {"routes": {"home": PageA, "b": PageB}}, {}).children[0]
+    state = root.props["_state"]
+    nav = state["navigator"]
+    try:
+        assert nav.depth == 1
+        assert events == ["A:show"]
+
+        state["navigate"]("b")
+        assert nav.depth == 2
+        assert events == ["A:show", "A:hide", "B:show"]
+
+        assert state["back"]() is True
+        assert nav.depth == 1
+        assert events[-2:] == ["B:hide", "A:show"]
+
+        # 已在初始页时返回不再出栈，交由上层结束 Activity。
+        assert state["back"]() is False
+    finally:
+        nav.close()
+
+
 def test_install_all_providers():
     names = vos.install()
     expected = sum(len(getattr(m, "COMPONENTS", ())) for m in vos._MODULES + [apps])

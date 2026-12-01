@@ -152,4 +152,47 @@ def build_app(width=None, height=None, *, seed=None, dark=None,
         use_native=use_native, dirty_rects=True,
     )
     app.mount()
+    _install_launch_route(app)
+    if _env_bool("VAPOR_OS_NOTIFY_DEMO"):
+        _send_demo_notification()
     return app
+
+
+def _install_launch_route(app) -> None:
+    """挂一个低频 tick：把通知点击带来的 route 交给 Shell 导航。"""
+    try:
+        from Vapor import sdk
+    except Exception:
+        return
+    if not sdk.available():
+        return
+    state = None
+    try:
+        # Shell 把 _state 挂在根视图节点上（组件节点的第一个子节点）。
+        view = app.root.children[0] if app.root is not None and app.root.children else None
+        state = view.props.get("_state") if view is not None else None
+    except Exception:
+        state = None
+    navigate = (state or {}).get("navigate")
+    if not callable(navigate):
+        return
+    last = {"t": 0.0}
+
+    def poll(now):
+        if now - last["t"] < 0.5:
+            return
+        last["t"] = now
+        route = sdk.launch_route()
+        if route:
+            navigate(route)
+
+    app.on_tick(poll)
+
+
+def _send_demo_notification() -> None:
+    """可选演示：发一条点击后直达计算器页的通知（默认不发）。"""
+    try:
+        from Vapor import sdk
+        sdk.Notifications.notify("Vapor OS", "点击打开计算器", 1, route="calculator")
+    except Exception:
+        pass

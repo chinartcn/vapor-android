@@ -1,6 +1,7 @@
 package com.vapor;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.os.Bundle;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -50,9 +51,36 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
     /** nativeInit 是否已建立过 GL（区分首次启动 / 切回前台）。 */
     private volatile boolean initialized = false;
 
+    /** 通知点击带来的目标路由；由 Python 通过 consumePendingRoute() 取走并清零。 */
+    private static volatile String pendingRoute;
+
+    /** 供 Python 读取并消费启动路由：同一条通知只导航一次。 */
+    public static String consumePendingRoute() {
+        String route = pendingRoute;
+        pendingRoute = null;
+        return route;
+    }
+
+    private void captureRoute(Intent intent) {
+        if (intent != null) {
+            String route = intent.getStringExtra("vapor_route");
+            if (route != null) {
+                pendingRoute = route;
+            }
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        captureRoute(intent);
+    }
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        captureRoute(getIntent());
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         // 安装纯 Java 崩溃看护：守护线程不阻塞地检查 native 心跳，
         // Rust/Python 崩了也能弹全屏日志供复制。必须在解压 assets 之前装，

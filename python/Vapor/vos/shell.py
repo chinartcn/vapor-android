@@ -7,7 +7,7 @@ import logging
 from .. import core
 from ..ui import Component
 from ..theme import current_theme
-from ..ui.renderer import queue_dirty
+from ..ui.navigation import Navigator
 
 _log = logging.getLogger("vapor.vos.shell")
 
@@ -68,30 +68,34 @@ class VaporShell(Component):
     @staticmethod
     def setup(props, ctx):
         state = {"route": core.ref(str(props.get("initial_route") or "home")),
-                 "navigate": None, "_route_effect": None}
+                 "navigate": None, "back": None, "navigator": None,
+                 "opened": []}
         core.provide(_STATE_KEY, state)
         ctx.on_mounted(lambda: _ensure_cjk())
 
-        def _stop_route_effect():
-            # 路由 effect 在 build 中创建；这里在卸载时统一 stop，避免裸 effect
-            # 脱离 dispose 管理后仍被外部改写 route 触发、向已销毁子树追加节点泄漏。
-            eff = state.get("_route_effect")
-            if eff is not None:
+        def _close_navigator():
+            # 页面栈在 build 中创建；卸载时整体关闭，释放全部页面并让
+            # Navigator.current 回退，避免导航器残留在全局注册表里。
+            nav = state.get("navigator")
+            if nav is not None:
                 try:
-                    eff.stop()
+                    nav.close()
                 except Exception:
-                    _log.debug("停止路由 effect 失败", exc_info=True)
+                    _log.debug("关闭导航栈失败", exc_info=True)
 
-        ctx.on_cleanup(_stop_route_effect)
+        ctx.on_cleanup(_close_navigator)
         return {}
 
     @staticmethod
     def build(r, props, slots):
         state = core.inject(_STATE_KEY, None) or {
             "route": core.ref(str(props.get("initial_route") or "home")),
-            "navigate": None,
-            "_route_effect": None,
+            "navigate": None, "back": None, "navigator": None, "opened": [],
         }
+        routes = props.get("routes") or {}
+        initial = str(props.get("initial_route") or "home")
+        if initial not in routes and routes:
+            initial = next(iter(routes))
 
         root = r.element("view", {
             "dir": "column", "w": "100%", "h": "100%",
@@ -102,44 +106,88 @@ class VaporShell(Component):
         if props.get("status_bar", True):
             root.add(_status_bar(r))
 
-        content = r.element("view", {"grow": 1, "w": "100%"})
+        content = r.element("view", {"grow": 1, "w": "100%", "dir": "column",
+                                     "clip": True})
         root.add(content)
 
-        if props.get("gesture_nav", True):
-            root.add(_gesture_nav(r))
+        # 页面栈：直接复用框架 Navigator（自带转场 + on_show/on_hide/on_result）。
+        navigator = Navigator(r, getattr(r, "app", None), content)
+        state["navigator"] = navigator
 
-        def open_route(route):
-            state["route"].value = str(route)
+        def _page_cls_for(route):
+            entry = routes.get(route)
+            return None if entry is None else _resolve_page_cls(entry)
+
+        def open_route(route, page_props=None):
+            route = str(route)
+            page_cls = _page_cls_for(route)
+            if page_cls is None:
+                _log.warning("未注册路由: %s", route)
+                return None
+            page_props = dict(page_props or {})
+            page_props.setdefault("on_open", open_route)
+            # 最近任务类页面：声明了 on_select 的组件默认把选中项导航过去。
+            schema = getattr(page_cls, "props", None) or {}
+            if "on_select" in schema:
+                page_props.setdefault("on_select", lambda tid: open_route(str(tid)))
+            state["route"].value = route
+            if route not in state["opened"]:
+                state["opened"].append(route)
+            node = navigator.push(page_cls, page_props, animate=True)
             callback = props.get("on_route_change")
             if callable(callback):
-                callback(str(route))
+                callback(route)
+            return node
+
+        def back():
+            if navigator.depth > 1:
+                navigator.pop(animate=True)
+                return True
+            return False
+
+        def go_home():
+            # 回到初始页：逐层出栈（保留初始页），一路可见地退回桌面。
+            while navigator.depth > 1:
+                navigator.pop(animate=False)
 
         state["navigate"] = open_route
+        state["back"] = back
+        state["home"] = go_home
 
-        def render_route():
-            route = state["route"].value
-            for child in list(content.children):
-                child.dispose()
-            content.children.clear()
-            entry = (props.get("routes") or {}).get(route)
-            if entry is None:
-                hint = r.text(f"未注册路由: {route}")
-                r.bind_attr(hint, "color", lambda: current_theme().role("onSurfaceVariant"))
-                content.add(hint)
-                return
-            node = _instantiate_route(r, entry, open_route)
-            if node is not None:
-                content.add(node)
-                box = content.box
-                if box.w > 0 and box.h > 0:
-                    queue_dirty(box.x, box.y, box.w, box.h)
+        if props.get("gesture_nav", True):
+            root.add(_gesture_nav(r, back, go_home, lambda: open_route("recents")))
 
-        # 托管到 state，由 setup 注册的 on_cleanup 在卸载时 stop（见 setup）。
-        state["_route_effect"] = core.effect(render_route)
+        # 初始页：无动画入栈；未注册时给出提示而不是空白。
+        if _page_cls_for(initial) is not None:
+            navigator.push(_page_cls_for(initial),
+                           {"on_open": open_route}, animate=False)
+            state["route"].value = initial
+            state["opened"].append(initial)
+        elif routes:
+            hint = r.text(f"未注册路由: {initial}")
+            r.bind_attr(hint, "color", lambda: current_theme().role("onSurfaceVariant"))
+            content.add(hint)
 
         root.props["_state"] = state
         root.props["_content"] = content
         return [root]
+
+
+def _resolve_page_cls(entry):
+    """把路由条目归一成 Component 类：类直接返回，旧格式包一层一次性组件。"""
+    if isinstance(entry, type) and issubclass(entry, Component):
+        return entry
+
+    class _LegacyRoute(Component):
+        name = "LegacyRoute"
+        props = {"on_open": None}
+
+        @staticmethod
+        def build(r, props, slots):
+            node = _instantiate_route(r, entry, props.get("on_open"))
+            return [node] if node is not None else []
+
+    return _LegacyRoute
 
 
 def _instantiate_route(r, entry, on_open):
@@ -179,10 +227,12 @@ def _status_bar(r):
     return bar
 
 
-def _gesture_nav(r):
+def _gesture_nav(r, on_back=None, on_home=None, on_recents=None):
     if _MdGestureNav is not None:
         try:
-            return _MdGestureNav.instantiate(r, {}, {})
+            return _MdGestureNav.instantiate(r, {
+                "on_back": on_back, "on_home": on_home, "on_recents": on_recents,
+            }, {})
         except Exception:
             _log.exception("MdGestureNav 实例化失败，降级为假手势条")
     bar = r.element("view", {
