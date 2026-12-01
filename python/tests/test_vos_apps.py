@@ -223,6 +223,19 @@ def test_shell_navigator_stack_back_and_lifecycle():
         nav.close()
 
 
+def test_wallpaper_state_singleton_and_custom():
+    from Vapor.vos_base import wallpaper
+    try:
+        a = wallpaper.get_state()
+        assert a is wallpaper.get_state()
+        wallpaper.set_custom(b"\x00" * 16, 2, 2)
+        img = a["image"].value
+        assert bytes(img[0]) == b"\x00" * 16 and img[1] == 2 and img[2] == 2
+        assert a["source"].value == "custom"
+    finally:
+        wallpaper.reset()
+
+
 def test_install_all_providers():
     names = vos.install()
     expected = sum(len(getattr(m, "COMPONENTS", ())) for m in vos._MODULES + [apps])

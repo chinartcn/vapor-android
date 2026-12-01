@@ -21,7 +21,7 @@ from examples.vapor_os import app as boot  # noqa: E402
 from examples.vapor_os import data  # noqa: E402
 from examples.vapor_os.screens.home import HomeScreen  # noqa: E402
 
-_EXPECTED = ("home", "settings", "clock", "gallery",
+_EXPECTED = ("home", "settings", "clock", "gallery", "wallpaper",
              "calculator", "shade", "lock", "recents",
              "notes", "messages", "message_detail", "health", "calendar")
 

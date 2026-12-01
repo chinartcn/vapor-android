@@ -373,4 +373,7 @@ ICONS = {
     "message": '<svg viewBox="0 0 24 24"><path d="M3 4 H21 V16 H8 L4 20 V16 H3 Z" fill="none" stroke="black" stroke-width="1.8"/></svg>',
     "health": '<svg viewBox="0 0 24 24"><path d="M2 12 H6 L9 5 L13 19 L16 12 H22" fill="none" stroke="black" stroke-width="1.8"/></svg>',
     "calendar": '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2" fill="none" stroke="black" stroke-width="1.8"/><path d="M3 9 H21 M7 3 V7 M17 3 V7" fill="none" stroke="black" stroke-width="1.8"/></svg>',
+    "gallery": '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="black" stroke-width="1.8"/><path d="M3 16 L8 11 L12 15 L15 12 L21 18" fill="none" stroke="black" stroke-width="1.8"/><circle cx="8" cy="8.5" r="1.6" fill="black"/></svg>',
+    "wallpaper": '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="black" stroke-width="1.8"/><path d="M6 17 L11 12 L15 16 L18 13 L21 16 L21 20 H3 Z" fill="none" stroke="black" stroke-width="1.6"/><circle cx="16" cy="8" r="1.8" fill="none" stroke="black" stroke-width="1.6"/></svg>',
+    "camera": '<svg viewBox="0 0 24 24"><path d="M4 7 H8 L10 4 H14 L16 7 H20 A1 1 0 0 1 21 8 V19 A1 1 0 0 1 20 20 H4 A1 1 0 0 1 3 19 V8 A1 1 0 0 1 4 7 Z" fill="none" stroke="black" stroke-width="1.8"/><circle cx="12" cy="13" r="3.6" fill="none" stroke="black" stroke-width="1.8"/></svg>',
 }

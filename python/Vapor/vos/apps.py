@@ -160,6 +160,18 @@ class MdSettingsApp(Component):
         content.add(accent)
         root.props["_accent"] = accent
 
+        # ---- 个性化：壁纸入口 ----
+        content.add(_section(r, "个性化"))
+        wall_row = r.element("view", {
+            "dir": "row", "align": "center", "justify": "space-between",
+            "w": "100%", "h": 56, "pad": [16, 0],
+        })
+        wall_row.add(_label(r, lambda: "壁纸", "bodyLarge"))
+        wall_row.add(_label(r, lambda: "›", "titleMedium", "onSurfaceVariant"))
+        r.on(wall_row, "click",
+             lambda ev: (props.get("on_open") or (lambda x: None))("wallpaper"))
+        content.add(wall_row)
+
         root.add(_scroll(r, content))
         return [root]
 
@@ -264,8 +276,26 @@ class MdGalleryApp(Component):
 
     @staticmethod
     def setup(props, ctx):
-        state = {"selected": core.ref(None)}
+        state = {"selected": core.ref(None), "photo": core.ref(None)}
         core.provide(_GALLERY_KEY, state)
+
+        def _poll_photo(now):
+            try:
+                from ..sdk import MediaBridge
+                data = MediaBridge.consume_photo()
+            except Exception:
+                return
+            parsed = MediaBridge.split_image(data) if data else None
+            if parsed is not None:
+                w, h, px = parsed
+                state["photo"].value = (px, w, h)
+
+        try:
+            from ..ui.app import on_tick, off_tick
+            on_tick(_poll_photo)
+            ctx.on_cleanup(lambda: off_tick(_poll_photo))
+        except Exception:
+            pass
         return {}
 
     @staticmethod
@@ -276,6 +306,47 @@ class MdGalleryApp(Component):
 
         grid = r.element("view", {"dir": "column", "w": "100%", "pad": 8, "gap": 8})
         cells = []
+
+        # ---- 拍照入口：拍到的照片直接铺在这一格 ----
+        cam = r.element("view", {
+            "w": "100%", "h": 96, "radius": 8,
+            "bg": theme_color("surfaceContainerHigh"),
+            "dir": "row", "align": "center", "justify": "center",
+        })
+        cam_label = _label(r, lambda: "拍照", "titleMedium", "onSurfaceVariant")
+        cam.add(cam_label)
+
+        def paint_cam(canvas, box):
+            img = state["photo"].value
+            if not img or not hasattr(canvas, "blit") or box.w <= 0 or box.h <= 0:
+                return
+            try:
+                rgba, sw, sh = img
+                if sw <= 0 or sh <= 0:
+                    return
+                scale = max(box.w / sw, box.h / sh)
+                dw, dh = int(sw * scale), int(sh * scale)
+                try:
+                    canvas.blit(rgba, sw, sh,
+                                int(box.x - (dw - box.w) / 2),
+                                int(box.y - (dh - box.h) / 2), dw, dh)
+                except TypeError:
+                    canvas.blit(rgba, sw, sh, int(box.x), int(box.y))
+            except Exception:
+                pass
+
+        cam.props["paint"] = paint_cam
+        r.bind_show(cam_label, lambda: state["photo"].value is None)
+
+        def _take(ev=None):
+            try:
+                from ..sdk import MediaBridge
+                MediaBridge.take_photo()
+            except Exception:
+                pass
+
+        r.on(cam, "click", _take)
+        grid.add(cam)
 
         def select(index):
             previous = state["selected"].value
@@ -954,6 +1025,101 @@ def _day_cell(r, state, number):
     cell.add(label)
     r.on(cell, "click", lambda _ev=None, n=number: _set_ref(state["selected"], n))
     return cell
+
+
+class MdWallpaperApp(Component):
+    """壁纸选择：系统壁纸 / 拍照自选 + 实时预览。
+
+    不属于默认应用清单（不进 COMPONENTS），由设置页 ``on_open("wallpaper")`` 进入。
+    """
+
+    name = "MdWallpaperApp"
+    props = {"on_open": None}
+
+    @staticmethod
+    def setup(props, ctx):
+        def _poll_photo(now):
+            try:
+                from ..sdk import MediaBridge
+                from ..vos_base import wallpaper
+                data = MediaBridge.consume_photo()
+            except Exception:
+                return
+            parsed = MediaBridge.split_image(data) if data else None
+            if parsed is not None:
+                w, h, px = parsed
+                wallpaper.set_custom(px, w, h)
+
+        try:
+            from ..ui.app import on_tick, off_tick
+            on_tick(_poll_photo)
+            ctx.on_cleanup(lambda: off_tick(_poll_photo))
+        except Exception:
+            pass
+        return {}
+
+    @staticmethod
+    def build(r, props, slots):
+        from ..vos_base import wallpaper
+        st = wallpaper.get_state()
+        root = _app_root(r)
+        back = lambda ev=None: (props.get("on_open") or (lambda x: None))("home")
+        root.add(r.component_node("MdTopAppBar", {
+            "title": "壁纸", "variant": "small",
+            "show_back": True, "on_back": back,
+        }, {}))
+
+        content = r.element("view", {"dir": "column", "w": "100%",
+                                     "pad": 16, "gap": 12})
+
+        preview = r.element("view", {"w": "100%", "h": 240, "radius": 28})
+        r.bind_attr(preview, "bg", lambda: theme_color("surfaceContainerHigh"))
+
+        def paint_preview(canvas, box):
+            img = st["image"].value
+            if not img or not hasattr(canvas, "blit") or box.w <= 0 or box.h <= 0:
+                return
+            try:
+                rgba, sw, sh = img
+                if sw <= 0 or sh <= 0:
+                    return
+                scale = max(box.w / sw, box.h / sh)
+                dw, dh = int(sw * scale), int(sh * scale)
+                try:
+                    canvas.blit(rgba, sw, sh,
+                                int(box.x - (dw - box.w) / 2),
+                                int(box.y - (dh - box.h) / 2), dw, dh)
+                except TypeError:
+                    canvas.blit(rgba, sw, sh, int(box.x), int(box.y))
+            except Exception:
+                pass
+
+        preview.props["paint"] = paint_preview
+        content.add(preview)
+
+        content.add(r.text(""))
+        sys_btn = r.component_node("MdButton", {
+            "label": "使用系统壁纸", "variant": "tonal", "w": "100%",
+            "on_click": lambda ev=None: wallpaper.load_system(),
+        }, {})
+        content.add(sys_btn)
+
+        def _take(ev=None):
+            try:
+                from ..sdk import MediaBridge
+                MediaBridge.take_photo()
+            except Exception:
+                pass
+
+        content.add(r.component_node("MdButton", {
+            "label": "拍照自选", "variant": "outlined", "w": "100%",
+            "on_click": _take,
+        }, {}))
+
+        content.add(_label(r, lambda: "拍照返回后自动设为壁纸", "bodySmall",
+                           "onSurfaceVariant"))
+        root.add(_scroll(r, content))
+        return [root]
 
 
 COMPONENTS = [

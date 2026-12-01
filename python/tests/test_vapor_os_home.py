@@ -183,6 +183,37 @@ def test_wallpaper_from_theme():
         set_theme(original)
 
 
+def test_wallpaper_paints_real_image_when_set():
+    from Vapor.vos_base import wallpaper
+
+    class _BlitCanvas(_Canvas):
+        def __init__(self):
+            super().__init__()
+            self.blits = []
+            self.rects = []
+
+        def blit(self, *args):
+            self.blits.append(args)
+
+        def fill_rect(self, *args):
+            self.rects.append(args)
+
+    node = build()
+    paint = node.props["paint"]
+    try:
+        wallpaper.set_custom(bytes([1, 2, 3, 255]) * 16, 4, 4)
+        canvas = _BlitCanvas()
+        paint(canvas, SimpleNamespace(x=0, y=0, w=120, h=80))
+        assert canvas.blits and not canvas.gradients
+        assert canvas.rects  # 叠加可读性遮罩
+    finally:
+        wallpaper.reset()
+
+    canvas = _BlitCanvas()
+    paint(canvas, SimpleNamespace(x=0, y=0, w=120, h=80))
+    assert canvas.gradients and not canvas.blits
+
+
 def test_no_hardcoded_color():
     path = os.path.join(os.path.dirname(Vapor.__file__),
                         "..", "examples", "vapor_os", "screens", "home.py")
