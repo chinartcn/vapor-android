@@ -123,6 +123,28 @@ def test_parse_itunes_invalid_json_returns_empty():
     assert music.parse_itunes("") == []
     assert music.parse_itunes("not json") == []
     assert music.parse_itunes('{"results": []}') == []
+    # 网关错误页等畸形结构：不得抛异常
+    assert music.parse_itunes('{"results": "oops"}') == []
+    assert music.parse_itunes('{"results": [null]}') == []
+    assert music.parse_itunes("[1,2,3]") == []
+    assert music.parse_itunes('[{"previewUrl":"http://x"}]') == []
+
+
+def test_parse_itunes_guards_bad_field_types():
+    songs = music.parse_itunes(json.dumps({"results": [
+        {"previewUrl": 123, "trackTimeMillis": 30000},
+        {"previewUrl": "http://x", "artworkUrl100": 123,
+         "trackName": 7, "trackTimeMillis": "abc"},
+        {"previewUrl": "http://y", "trackTimeMillis": -5},
+    ]}))
+    assert len(songs) == 2
+    first, second = songs
+    assert first["url"] == "http://x"
+    assert first["cover"] == ""
+    assert first["title"] == ""
+    assert first["duration_ms"] == 30000
+    assert second["url"] == "http://y"
+    assert second["duration_ms"] == 30000
 
 
 def _queue(n=3):

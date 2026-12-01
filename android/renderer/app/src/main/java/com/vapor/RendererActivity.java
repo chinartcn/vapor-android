@@ -8,6 +8,8 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.os.Bundle;
@@ -213,6 +215,67 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
     /** 最近一次播放失败信息；由 Python consumeAudioError() 取走并清零。 */
     private static volatile String audioError;
 
+    // ---- 音频焦点：来电/其它 App 播放时让出并暂停 ----
+    private static AudioManager audioManager;
+    private static AudioFocusRequest focusRequest;
+    private static AudioManager.OnAudioFocusChangeListener focusListener;
+    private static boolean pausedByFocus;
+
+    private static AudioManager.OnAudioFocusChangeListener focusListener() {
+        if (focusListener == null) {
+            focusListener = change -> {
+                try {
+                    if (change == AudioManager.AUDIOFOCUS_LOSS
+                            || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                        if (mediaPlayer != null && mediaPlayer.isPlaying()) {
+                            mediaPlayer.pause();
+                            pausedByFocus = true;
+                        }
+                    } else if (change == AudioManager.AUDIOFOCUS_GAIN && pausedByFocus) {
+                        if (mediaPlayer != null) mediaPlayer.start();
+                        pausedByFocus = false;
+                    }
+                } catch (Exception ignored) {}
+            };
+        }
+        return focusListener;
+    }
+
+    private static void requestAudioFocus() {
+        try {
+            if (activity == null) return;
+            if (audioManager == null) {
+                audioManager = (AudioManager) activity.getSystemService(Activity.AUDIO_SERVICE);
+            }
+            if (audioManager == null) return;
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                        .setAudioAttributes(new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+                        .setOnAudioFocusChangeListener(focusListener())
+                        .build();
+                audioManager.requestAudioFocus(focusRequest);
+            } else {
+                audioManager.requestAudioFocus(focusListener(),
+                        AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private static void abandonAudioFocus() {
+        try {
+            if (audioManager == null) return;
+            if (android.os.Build.VERSION.SDK_INT >= 26 && focusRequest != null) {
+                audioManager.abandonAudioFocusRequest(focusRequest);
+            } else {
+                audioManager.abandonAudioFocus(focusListener());
+            }
+            focusRequest = null;
+            pausedByFocus = false;
+        } catch (Exception ignored) {}
+    }
+
     /** Python 读取并清空播放错误：每次只消费一次，供切换下一首。 */
     public static String consumeAudioError() {
         String err = audioError;
@@ -232,11 +295,14 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
             try { old.release(); } catch (Exception ignored) {}
         }
         audioError = null;
+        requestAudioFocus();
         MediaPlayer player = new MediaPlayer();
         mediaPlayer = player;
         try {
             player.setDataSource(url);
-            player.setAudioStreamType(AudioManager.STREAM_MUSIC);
+            player.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build());
             player.setOnPreparedListener(mp -> {
                 if (mp != mediaPlayer) return;  // 过期回调，当前已换歌
                 try { mp.start(); } catch (Exception ignored) {}
@@ -277,6 +343,7 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
             try { player.stop(); } catch (Exception ignored) {}
             try { player.release(); } catch (Exception ignored) {}
         }
+        abandonAudioFocus();
     }
 
     public static int audioPosition() {

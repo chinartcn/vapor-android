@@ -81,23 +81,39 @@ def _ensure_tick():
 # iTunes 数据归一
 # ---------------------------------------------------------------------------
 
+def _as_text(value):
+    return value if isinstance(value, str) else ""
+
+
 def parse_itunes(json_text):
-    """把 iTunes Search JSON 归一成播放队列条目；无 previewUrl 的项丢弃。"""
+    """把 iTunes Search JSON 归一成播放队列条目；无有效 previewUrl 的项丢弃。
+
+    对网关错误页等畸形 JSON（顶层数组、results 非列表、元素为 null、字段类型
+    错误）做防御：一律忽略而不抛异常，避免搜索失败冒泡成崩溃。
+    """
     try:
         data = json.loads(json_text or "{}")
     except (TypeError, ValueError):
         return []
+    if not isinstance(data, dict):
+        return []
+    items = data.get("results")
+    if not isinstance(items, list):
+        return []
     out = []
-    for item in data.get("results", []) or []:
-        url = item.get("previewUrl")
-        if not url:
+    for item in items:
+        if not isinstance(item, dict):
             continue
+        url = item.get("previewUrl")
+        if not isinstance(url, str) or not url:
+            continue
+        cover = _as_text(item.get("artworkUrl100"))
         out.append({
             "id": item.get("trackId"),
-            "title": item.get("trackName", ""),
-            "artist": item.get("artistName", ""),
-            "album": item.get("collectionName", ""),
-            "cover": (item.get("artworkUrl100") or "").replace("100x100bb", "600x600bb"),
+            "title": _as_text(item.get("trackName")),
+            "artist": _as_text(item.get("artistName")),
+            "album": _as_text(item.get("collectionName")),
+            "cover": cover.replace("100x100bb", "600x600bb"),
             "url": url,
             # 试听时长固定 30 秒；真实值以 Java audioDuration() 轮询结果为准。
             "duration_ms": _PREVIEW_MS,
