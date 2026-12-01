@@ -26,7 +26,7 @@ _SAMPLE = {
             "collectionName": "真的爱你",
             "artworkUrl100": "https://example.com/a/100x100bb.jpg",
             "previewUrl": "https://example.com/a.m4a",
-            "trackTimeMillis": 30000,
+            "trackTimeMillis": 210000,
         },
         {
             "trackId": 2,
@@ -35,7 +35,7 @@ _SAMPLE = {
             "collectionName": "叶惠美",
             "artworkUrl100": "https://example.com/b/100x100bb.jpg",
             "previewUrl": "https://example.com/b.m4a",
-            "trackTimeMillis": 30000,
+            "trackTimeMillis": 258000,
         },
         {
             "trackId": 3,
@@ -65,9 +65,24 @@ def test_parse_itunes_fields_and_filter():
     assert first["artist"] == "Beyond"
     assert first["album"] == "真的爱你"
     assert first["url"] == "https://example.com/a.m4a"
+    # trackTimeMillis 是整首时长（210s），试听只有 30 秒，不能混用。
     assert first["duration_ms"] == 30000
+    assert songs[1]["duration_ms"] == 30000
     assert first["cover"] == "https://example.com/a/600x600bb.jpg"
     assert all(song["url"] for song in songs)
+
+
+def test_play_initializes_preview_duration(monkeypatch):
+    """切歌首帧进度条分母必须是 30 秒试听，而不是整首时长。"""
+    monkeypatch.setattr(music, "_java",
+                        lambda method, sig, args=None, ret="v", default=None: None)
+    state = music.get_state()
+    state["queue"].value = music.parse_itunes(json.dumps(_SAMPLE))
+
+    music.play(0)
+
+    assert state["duration_ms"].value == 30000
+    assert music.progress_ratio() == 0.0
 
 
 def test_parse_itunes_invalid_json_returns_empty():

@@ -15,6 +15,8 @@ from ..sdk import MediaBridge, arg_str, call_static, find_class
 
 _ITUNES = ("https://itunes.apple.com/search?term={q}"
            "&media=music&entity=song&limit={n}&country=cn")
+# iTunes 只提供 30 秒试听，trackTimeMillis 是整首时长，不能当播放时长用。
+_PREVIEW_MS = 30000
 _HOST = "com/vapor/RendererActivity"
 
 _state = None
@@ -93,7 +95,8 @@ def parse_itunes(json_text):
             "album": item.get("collectionName", ""),
             "cover": (item.get("artworkUrl100") or "").replace("100x100bb", "600x600bb"),
             "url": url,
-            "duration_ms": item.get("trackTimeMillis", 30000),
+            # 试听时长固定 30 秒；真实值以 Java audioDuration() 轮询结果为准。
+            "duration_ms": _PREVIEW_MS,
         })
     return out
 

@@ -202,9 +202,14 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
 
     /** 播放音频 URL（iTunes https m4a 或本地文件路径）；完成回调由 Python 轮询控制。 */
     public static void playAudio(String url) {
-        if (mediaPlayer != null) {
-            try { mediaPlayer.release(); } catch (Exception ignored) {}
-            mediaPlayer = null;
+        MediaPlayer old = mediaPlayer;
+        // 先摘掉旧 player 的回调并置空槽位：旧 prepareAsync 即使稍后回调，
+        // 身份校验（mp != mediaPlayer）也会拒绝启动，避免污染新歌。
+        mediaPlayer = null;
+        if (old != null) {
+            try { old.setOnPreparedListener(null); } catch (Exception ignored) {}
+            try { old.setOnErrorListener(null); } catch (Exception ignored) {}
+            try { old.release(); } catch (Exception ignored) {}
         }
         audioError = null;
         MediaPlayer player = new MediaPlayer();
@@ -213,11 +218,15 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
             player.setDataSource(url);
             player.setAudioStreamType(AudioManager.STREAM_MUSIC);
             player.setOnPreparedListener(mp -> {
+                if (mp != mediaPlayer) return;  // 过期回调，当前已换歌
                 try { mp.start(); } catch (Exception ignored) {}
             });
             player.setOnErrorListener((mp, what, extra) -> {
-                android.util.Log.w("vapor", "MediaPlayer 错误: " + what + "/" + extra);
-                audioError = "MediaPlayer error " + what + "/" + extra;
+                // 过期 player 的错误不能污染当前播放的错误状态。
+                if (mp == mediaPlayer) {
+                    android.util.Log.w("vapor", "MediaPlayer 错误: " + what + "/" + extra);
+                    audioError = "MediaPlayer error " + what + "/" + extra;
+                }
                 return true;
             });
             player.prepareAsync();
@@ -240,10 +249,13 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
     }
 
     public static void stopAudio() {
-        if (mediaPlayer != null) {
-            try { mediaPlayer.stop(); } catch (Exception ignored) {}
-            try { mediaPlayer.release(); } catch (Exception ignored) {}
-            mediaPlayer = null;
+        MediaPlayer player = mediaPlayer;
+        mediaPlayer = null;
+        if (player != null) {
+            try { player.setOnPreparedListener(null); } catch (Exception ignored) {}
+            try { player.setOnErrorListener(null); } catch (Exception ignored) {}
+            try { player.stop(); } catch (Exception ignored) {}
+            try { player.release(); } catch (Exception ignored) {}
         }
     }
 
