@@ -168,38 +168,18 @@ class HomeScreen(Component):
                 theme = current_theme()
             return theme.role("surfaceContainerLow"), theme.role("surfaceContainerHigh")
 
-        def _wallpaper_image():
-            img = props.get("wallpaper_image")
-            if img:
-                return img
-            try:
-                from Vapor.vos_base import wallpaper
-                return wallpaper.get_state()["image"].value
-            except Exception:
-                return None
-
         def paint_wallpaper(canvas, box):
             if box.w <= 0 or box.h <= 0:
                 return
-            img = _wallpaper_image()
-            if img and hasattr(canvas, "blit"):
-                try:
-                    rgba, sw, sh = img
-                    if sw > 0 and sh > 0:
-                        # cover：等比放大铺满后居中裁剪。
-                        scale = max(box.w / sw, box.h / sh)
-                        dw, dh = int(sw * scale), int(sh * scale)
-                        dx = int(box.x - (dw - box.w) / 2)
-                        dy = int(box.y - (dh - box.h) / 2)
-                        try:
-                            canvas.blit(rgba, sw, sh, dx, dy, dw, dh)
-                        except TypeError:  # 旧回退 Canvas 无缩放参数
-                            canvas.blit(rgba, sw, sh, int(box.x), int(box.y))
-                        # 叠半透明 surface 保证图标/文字可读（alpha 混合走 put）。
-                        canvas.fill_rect(box.x, box.y, box.w, box.h, 0x33000000)
-                        return
-                except Exception:
-                    pass
+            img = props.get("wallpaper_image")
+            try:
+                from Vapor.vos_base import wallpaper
+            except Exception:
+                wallpaper = None
+            if not img and wallpaper is not None:
+                img = wallpaper.get_state()["image"].value
+            if wallpaper is not None and wallpaper.blit_cover(canvas, box, img):
+                return
             c1, c2 = wallpaper_colors()
             canvas.gradient(box.x, box.y, box.w, box.h, c1, c2, vertical=True)
 

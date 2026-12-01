@@ -125,8 +125,9 @@ def test_parse_itunes_invalid_json_returns_empty():
     assert music.parse_itunes('{"results": []}') == []
     # 网关错误页等畸形结构：不得抛异常
     assert music.parse_itunes('{"results": "oops"}') == []
-    assert music.parse_itunes('{"results": [null]}') == []
+    assert music.parse_itunes('{"results": [1, null, "x"]}') == []
     assert music.parse_itunes("[1,2,3]") == []
+    assert music.parse_itunes("[]") == []
     assert music.parse_itunes('[{"previewUrl":"http://x"}]') == []
 
 
@@ -212,6 +213,30 @@ def test_tick_poll_auto_advances_after_preview(monkeypatch):
     assert calls["play"] == 1
     # 切到下一首后进度归零
     assert state["position_ms"].value == 0
+
+
+def test_tick_poll_throttles_to_100ms(monkeypatch):
+    calls = []
+
+    def fake_java(method, sig, args=None, ret="v", default=None):
+        calls.append(method)
+        if method == "audioPlaying":
+            return False
+        return 0 if ret in ("i", "l") else None
+
+    monkeypatch.setattr(music, "_java", fake_java)
+    state = music.get_state()
+    state["queue"].value = _queue(1)
+
+    music.tick_poll(1000.0)
+    first = len(calls)
+    assert first > 0
+
+    music.tick_poll(1000.05)      # 不足 100ms，不轮询
+    assert len(calls) == first
+
+    music.tick_poll(1000.2)       # 超过 100ms，恢复轮询
+    assert len(calls) > first
 
 
 def test_tick_poll_ignores_user_pause(monkeypatch):

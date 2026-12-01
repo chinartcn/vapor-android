@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import time
 from urllib.parse import quote
 
 from .. import core
@@ -17,6 +18,7 @@ _ITUNES = ("https://itunes.apple.com/search?term={q}"
            "&media=music&entity=song&limit={n}&country=cn")
 # iTunes 只提供 30 秒试听，trackTimeMillis 是整首时长，不能当播放时长用。
 _PREVIEW_MS = 30000
+_POLL_MIN_S = 0.1      # 进度轮询降频：每 100ms 一次，而不是每帧 3 次 JNI
 _HOST = "com/vapor/RendererActivity"
 
 _state = None
@@ -24,6 +26,7 @@ _search_ref = None
 _search_stop = None     # core.watch 的停止函数，reset_state 时必须调用
 _cover_gen = 0
 _tick_app = None
+_last_poll = 0.0
 
 
 def get_state():
@@ -46,7 +49,7 @@ def get_state():
 
 def reset_state():
     """清空模块状态（测试隔离 / 诊断用）。"""
-    global _state, _search_ref, _search_stop, _cover_gen, _tick_app
+    global _state, _search_ref, _search_stop, _cover_gen, _tick_app, _last_poll
     if _search_stop is not None:
         _search_stop()
         _search_stop = None
@@ -54,6 +57,7 @@ def reset_state():
     _search_ref = None
     _cover_gen = 0
     _tick_app = None
+    _last_poll = 0.0
 
 
 def _ensure_tick():
@@ -268,10 +272,15 @@ def toggle():
 
 
 def tick_poll(_now=None):
-    """每帧轮询进度；30 秒试听结束（isPlaying 变 False 且进度 >60%）自动下一首。"""
+    """轮询进度（100ms 一次）；试听结束自动下一首。"""
+    global _last_poll
     st = get_state()
     if not st["queue"].value:
         return
+    now = time.monotonic() if _now is None else float(_now)
+    if now - _last_poll < _POLL_MIN_S:
+        return
+    _last_poll = now
     # 播放失败：Java 侧记录错误 → 本帧停表并跳到下一首，避免 UI 永远"正在播放"。
     err = _java("consumeAudioError", "()Ljava/lang/String;", ret="l", default="") or ""
     if err:

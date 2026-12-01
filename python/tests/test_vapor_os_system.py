@@ -116,6 +116,49 @@ def test_lock_unlock_callback(monkeypatch):
     assert nav_calls == []
 
 
+def test_lock_screen_wallpaper_follows_system_image():
+    from Vapor.vos_base import wallpaper
+
+    wallpaper.reset()
+    try:
+        wallpaper.set_custom(bytes(4 * 20 * 20), 20, 20)
+        canvas = SimpleNamespace(
+            blits=[], fills=[], grads=[],
+            blit=lambda *a: canvas.blits.append(a),
+            fill_rect=lambda *a: canvas.fills.append(a),
+            gradient=lambda *a, **k: canvas.grads.append(a),
+        )
+        scene = build(system.LockScreenScene, time="09:41")
+        lock = find_component(scene, "MdLockScreen")
+        box = SimpleNamespace(x=0, y=0, w=100, h=200)
+
+        lock.children[0].props["paint"](canvas, box)
+
+        assert canvas.blits, "锁屏应铺系统壁纸图"
+        assert canvas.grads == [], "有图时不应再画主题渐变"
+    finally:
+        wallpaper.reset()
+
+
+def test_lock_screen_wallpaper_fallback_gradient():
+    from Vapor.vos_base import wallpaper
+
+    wallpaper.reset()
+    canvas = SimpleNamespace(
+        blits=[], fills=[], grads=[],
+        blit=lambda *a: canvas.blits.append(a),
+        fill_rect=lambda *a: canvas.fills.append(a),
+        gradient=lambda *a, **k: canvas.grads.append(a),
+    )
+    scene = build(system.LockScreenScene, time="09:41")
+    lock = find_component(scene, "MdLockScreen")
+
+    lock.children[0].props["paint"](canvas, SimpleNamespace(x=0, y=0, w=100, h=200))
+
+    assert canvas.blits == []
+    assert canvas.grads
+
+
 def test_recents_select_callback():
     selected = []
     tasks = [{"id": 7, "title": "任务A", "preview": ""}]

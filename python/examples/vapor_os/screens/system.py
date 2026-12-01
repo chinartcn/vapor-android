@@ -215,8 +215,14 @@ class LockScreenScene(Component):
         lock_root = lock.children[0] if lock.children else lock
 
         def paint_wallpaper(canvas, box):
-            # 静态渐变壁纸：与主屏同一套主题表面角色，只画在锁屏底层。
+            # 与主屏共用壁纸状态：有图直接铺图，无图回退主题表面渐变。
             if box.w <= 0 or box.h <= 0:
+                return
+            try:
+                from Vapor.vos_base import wallpaper
+            except Exception:
+                wallpaper = None
+            if wallpaper is not None and wallpaper.blit_cover(canvas, box):
                 return
             theme = current_theme()
             canvas.gradient(box.x, box.y, box.w, box.h,
