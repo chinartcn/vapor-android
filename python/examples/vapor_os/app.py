@@ -8,6 +8,7 @@ Shell → mount」的顺序组装出可运行 App。所有对已落地能力的�
 from __future__ import annotations
 
 import os
+import threading
 
 __all__ = ["build_app", "install_all"]
 
@@ -37,6 +38,18 @@ def _install_cjk() -> bool:
         return bool(cjk.install_cjk())
     except Exception:
         return False
+
+
+def _install_cjk_async() -> None:
+    """后台加载中文字体；首帧先用内置点阵字，切换在帧边界由框架应用。"""
+    def worker():
+        try:
+            from Vapor.vos_base import cjk
+            cjk.install_cjk(defer=True)
+        except Exception:
+            pass
+
+    threading.Thread(target=worker, daemon=True, name="vapor-cjk").start()
 
 
 def install_all() -> None:
@@ -112,7 +125,8 @@ def build_app(width=None, height=None, *, seed=None, dark=None,
     set_theme(_resolve_theme(seed, dark))
 
     # 2. 中文装配（失败可退回点阵字体）。
-    _install_cjk()
+    # 中文字体后台加载：不阻塞首帧，壳层 _ensure_cjk 会因 _claimed 直接跳过。
+    _install_cjk_async()
 
     # 3. provider 装配。
     install_all()

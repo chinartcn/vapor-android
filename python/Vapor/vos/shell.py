@@ -34,6 +34,13 @@ def _ensure_cjk() -> None:
     if _cjk_ready:
         return
     _cjk_ready = True
+    # 字体已安装或已由后台线程认领时直接跳过，避免在挂载时同步解析字体阻塞首帧。
+    try:
+        from ..vos_base import cjk as _cjk
+        if getattr(_cjk, "_installed", False) or getattr(_cjk, "_claimed", False):
+            return
+    except Exception:
+        pass
     try:
         install_cjk()
     except Exception:
