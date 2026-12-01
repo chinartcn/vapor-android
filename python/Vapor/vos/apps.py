@@ -357,6 +357,29 @@ def _key_radius(key, side):
     return side / 2.0
 
 
+def _key_morph_spec(key):
+    """方角键（运算符/等号）的按压形变规格；数字键保持正圆不形变。"""
+    if key in _OPERATORS:
+        return MorphSpec("largeIncreased", "extraExtraLarge", "fast")
+    if key == "=":
+        return MorphSpec("extraLarge", "extraExtraLarge", "fast")
+    return None
+
+
+def _vibrate_tap(ms=8):
+    try:
+        from ..sdk import Vibrator
+        Vibrator.vibrate(ms)
+    except Exception:
+        pass
+
+
+def _queue_node(node):
+    box = getattr(node, "box", None)
+    if box is not None and box.w > 0 and box.h > 0:
+        queue_dirty(box.x, box.y, box.w, box.h)
+
+
 class MdCalculatorApp(Component):
     """计算器：密集键盘 + 显示区，点击反馈与数字排版。"""
 
@@ -398,12 +421,24 @@ class MdCalculatorApp(Component):
                 "dir": "row", "align": "center", "justify": "center",
                 "grow": 2 if key == "0" else 1, "h": _KEY_HEIGHT,
             })
+            spec = _key_morph_spec(key)
+            morph = ShapeMorph(spec) if spec is not None else None
+            if morph is not None:
+                node.extra["shape_morph"] = morph
 
             def paint(canvas, box):
                 if box.w <= 0 or box.h <= 0:
                     return
-                radius = _key_radius(key, min(box.w, box.h))
+                side = min(box.w, box.h)
                 use_squircle = (key in _OPERATORS or key == "=")
+                if morph is not None:
+                    # 运算符/等号：按压时半径连续变大（非瞬变）。
+                    try:
+                        radius = min(float(morph.radius(side)), side / 2.0)
+                    except Exception:
+                        radius = _key_radius(key, side)
+                else:
+                    radius = _key_radius(key, side)
                 if use_squircle and hasattr(canvas, "squircle"):
                     try:
                         canvas.squircle(box.x, box.y, box.w, box.h, radius,
@@ -417,6 +452,8 @@ class MdCalculatorApp(Component):
                 paint_state_layer(canvas, node, key_state, box, radius,
                                   theme_color(fg_role))
                 paint_ripple(canvas, node, box)
+                if morph is not None and morph.active:
+                    queue_dirty(box.x, box.y, box.w, box.h)
 
             node.props["paint"] = paint
 
@@ -433,7 +470,21 @@ class MdCalculatorApp(Component):
                     return
                 _calc_press(state, props, key)
 
+            def on_press(_ev):
+                _vibrate_tap()
+                if morph is not None:
+                    morph.press()
+                    _queue_node(node)
+
+            def on_release(_ev):
+                if morph is not None:
+                    morph.release()
+                    _queue_node(node)
+
             attach_ripple(node, theme_color(fg_role), 0.10)
+            r.on(node, "press", lambda: on_press)
+            r.on(node, "release", lambda: on_release)
+            r.on(node, "cancel", lambda: on_release)
             pressable(r, node, {"on_click": on_click, "disabled": False})
             return node
 

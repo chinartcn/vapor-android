@@ -464,18 +464,59 @@ class Toast:
 
 
 class Vibrator:
-    """振动器（API 31+ 需要 VIBRATE 权限；旧接口仍可用）。"""
+    """振动器（API 31+ 需要 VIBRATE 权限，并使用 VibrationEffect）。"""
+
+    _granted = False       # 权限只确认一次，避免每次按压都走 JNI 检查
+    _effect = None         # None=未探测；True/False=是否走 VibrationEffect
 
     @staticmethod
     def _service():
         return Context.service("vibrator")
 
     @staticmethod
+    def _ensure_permission() -> bool:
+        if Vibrator._granted:
+            return True
+        try:
+            ok = Permissions.ensure(Permissions.VIBRATE)
+        except Exception:  # 桌面 / 无 JNI：视为不可用，直接放弃
+            return False
+        if ok:
+            Vibrator._granted = True
+        return bool(ok)
+
+    @staticmethod
+    def _use_effect() -> bool:
+        """API 31+ 使用 VibrationEffect.createOneShot（旧 vibrate(long) 在高版本无效）。"""
+        if Vibrator._effect is None:
+            try:
+                res = get_static_field("android/os/Build$VERSION", "SDK_INT", "I")
+                Vibrator._effect = int(res.get("v") or 0) >= 31
+            except Exception:
+                Vibrator._effect = False
+        return bool(Vibrator._effect)
+
+    @staticmethod
     def vibrate(ms: int = 50) -> None:
-        Permissions.ensure(Permissions.VIBRATE)
+        if not Vibrator._ensure_permission():
+            return
         vib = Vibrator._service()
         try:
-            call_method(vib, "vibrate", "(J)V", [arg_long(ms)], ret="v")
+            if Vibrator._use_effect():
+                cls = find_class("android/os/VibrationEffect")
+                eff = call_static(cls, "createOneShot",
+                                  "(JI)Landroid/os/VibrationEffect;",
+                                  [arg_long(ms), arg_int(-1)], ret="o")["handle"]
+                try:
+                    call_method(vib, "vibrate", "(Landroid/os/VibrationEffect;)V",
+                                [arg_obj(eff)], ret="v")
+                finally:
+                    release(eff)
+            else:
+                call_method(vib, "vibrate", "(J)V", [arg_long(ms)], ret="v")
+        except Exception:
+            # 振动是增强项：任何 JNI 差异都不应打断交互
+            pass
         finally:
             release(vib)
 

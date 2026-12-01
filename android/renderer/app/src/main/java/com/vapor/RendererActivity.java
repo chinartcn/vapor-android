@@ -1,7 +1,11 @@
 package com.vapor;
 
 import android.app.Activity;
+import android.app.WallpaperManager;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
 import android.os.Bundle;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -86,6 +90,9 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
         // Rust/Python 崩了也能弹全屏日志供复制。必须在解压 assets 之前装，
         // 这样解压/加载阶段的失败也能被看护捕获。
         VaporCrash.install(this);
+        // 壁纸取色：在 CPython 初始化（nativeInit）之前把主色写入进程环境，
+        // Python 侧 Vapor.theme.dynamic_color.system_seed() 会读取 VAPOR_SYSTEM_SEED。
+        applyWallpaperSeed();
         // 把内置 Python 运行时与逻辑包解压到私有目录，供 Rust 内嵌 CPython 加载。
         // 标准库有上千个文件，绝不能每次启动都全量重解压；用 APK 的修改时间做版本戳，
         // 仅在首次安装 / 升级后解压一次（否则低端机启动会被 IO 拖到 ANR）。
@@ -226,9 +233,86 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
         return super.onKeyUp(keyCode, event);
     }
 
+    /**
+     * 提取壁纸主色并写入 Python 进程环境 VAPOR_SYSTEM_SEED（ARGB 十六进制）。
+     * 必须在 nativeInit（CPython 初始化）之前调用，os.environ 才能读到。
+     * 优先 API 31+ 的 WallpaperManager.getColor；否则对壁纸位图做均值量化。
+     * 任意 ROM 上取色失败都回退 M3 基线紫，绝不阻断启动。
+     */
+    private void applyWallpaperSeed() {
+        int seed;
+        try {
+            seed = extractWallpaperSeed();
+        } catch (Throwable t) {
+            seed = 0xFF6750A4;
+        }
+        try {
+            android.system.Os.setenv("VAPOR_SYSTEM_SEED",
+                    String.format("0x%08X", seed), true);
+        } catch (Throwable t) {
+            android.util.Log.w("vapor", "写入 VAPOR_SYSTEM_SEED 失败", t);
+        }
+    }
+
+    private int extractWallpaperSeed() {
+        WallpaperManager wm = WallpaperManager.getInstance(this);
+        if (wm == null) {
+            return 0xFF6750A4;
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            try {
+                int c = wm.getColor(WallpaperManager.FLAG_SYSTEM);
+                if (c != 0) {
+                    return c | 0xFF000000;
+                }
+            } catch (Throwable ignored) {
+                // 部分 ROM 不支持，继续走位图量化
+            }
+        }
+        try {
+            Drawable d = wm.getDrawable();
+            if (d instanceof BitmapDrawable) {
+                Bitmap bmp = ((BitmapDrawable) d).getBitmap();
+                if (bmp != null) {
+                    return averageColor(bmp);
+                }
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("vapor", "读取壁纸位图失败", t);
+        }
+        return 0xFF6750A4;
+    }
+
+    /** 缩到 32x32 求 RGB 均值作为壁纸主色（无需 AndroidX Palette）。 */
+    private int averageColor(Bitmap bmp) {
+        int w = Math.max(1, Math.min(32, bmp.getWidth()));
+        int h = Math.max(1, Math.min(32, bmp.getHeight()));
+        Bitmap small = Bitmap.createScaledBitmap(bmp, w, h, true);
+        long r = 0, g = 0, b = 0;
+        int n = 0;
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int p = small.getPixel(x, y);
+                r += (p >> 16) & 0xFF;
+                g += (p >> 8) & 0xFF;
+                b += p & 0xFF;
+                n++;
+            }
+        }
+        if (small != bmp) {
+            small.recycle();
+        }
+        if (n == 0) {
+            return 0xFF6750A4;
+        }
+        return 0xFF000000
+                | ((int) (r / n) << 16)
+                | ((int) (g / n) << 8)
+                | (int) (b / n);
+    }
+
     /** 当前设备的主 ABI（决定复制哪一份 PyO3 原生扩展）。 */
-    private String abiTag() {
-        String[] abis = android.os.Build.SUPPORTED_ABIS;
+    private String abiTag() {        String[] abis = android.os.Build.SUPPORTED_ABIS;
         if (abis != null) {
             for (String abi : abis) {
                 if (abi != null && abi.startsWith("arm64")) {

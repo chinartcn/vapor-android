@@ -79,10 +79,11 @@ def _soft_shadow(canvas, box, radius, color="#000000", layers=6, spread=10, stre
 
 
 def _press_feedback(renderer, node, pressed):
-    """按下/抬起维护一个 Ref，供 paint 里做高亮反馈。"""
+    """按下/抬起维护一个 Ref，供 paint 里做高亮反馈；按下时轻震一次。"""
 
     def down(ev):
         pressed.value = True
+        _haptic()
 
     def up(ev):
         pressed.value = False
@@ -90,6 +91,15 @@ def _press_feedback(renderer, node, pressed):
     renderer.on(node, "press", lambda: down)
     renderer.on(node, "release", lambda: up)
     renderer.on(node, "cancel", lambda: up)
+
+
+def _haptic(ms=8):
+    """轻触反馈；无 JNI / 桌面环境静默跳过（Vibrator 内部已缓存权限）。"""
+    try:
+        from .sdk import Vibrator
+        Vibrator.vibrate(ms)
+    except Exception:
+        pass
 
 
 def _bind_box(renderer, node, props):

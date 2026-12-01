@@ -105,6 +105,15 @@ def _num(value, default):
         return float(default)
 
 
+def _vibrate_tap(ms=8):
+    """轻触反馈；无 JNI / 桌面环境静默跳过。"""
+    try:
+        from ..sdk import Vibrator
+        Vibrator.vibrate(ms)
+    except Exception:
+        pass
+
+
 def _as_list(source):
     try:
         if source is None:
@@ -542,7 +551,15 @@ class MdQuickSettings(Component):
 
         def paint(canvas, box):
             if box.w > 0 and box.h > 0:
-                radius = tile_radius(min(box.w, box.h))
+                side = min(box.w, box.h)
+                if on:
+                    # 开启态：按压时半径由 ShapeMorph 连续插值（large→extraLarge）。
+                    try:
+                        radius = min(float(morph.radius(side)), side / 2.0)
+                    except Exception:
+                        radius = tile_radius(side)
+                else:
+                    radius = side / 2.0
                 if on and hasattr(canvas, "squircle"):
                     # 开启态：squircle 连续圆角，形状本身表达"已开启"。
                     try:
@@ -556,6 +573,8 @@ class MdQuickSettings(Component):
                                       container_color())
                 paint_state_layer(canvas, node, props_stub, box, radius, content_color())
                 paint_ripple(canvas, node, box)
+                if morph.active:
+                    queue_dirty(box.x, box.y, box.w, box.h)
 
         props_stub = {"disabled": False}
         node.props["paint"] = paint
@@ -576,6 +595,7 @@ class MdQuickSettings(Component):
 
         def on_press(_ev):
             morph.press()
+            _vibrate_tap()
             box = getattr(node, "box", None)
             if box is not None and box.w > 0:
                 queue_dirty(box.x, box.y, box.w, box.h)

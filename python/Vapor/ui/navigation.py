@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import inspect
 
+from . import motion as _motion
 from .renderer import Component, register, _warn, queue_dirty
 
 
@@ -215,6 +216,17 @@ class Navigator:
     def _width(self):
         return float(getattr(self.app, "width", 360) or 360)
 
+    def _animate(self, duration, frame, on_done=None):
+        """页面转场统一走弹簧动效：优先 App.spring（空间属性可回弹）。"""
+        app = self.app
+        if app is None:
+            return
+        spring = getattr(app, "spring", None)
+        if callable(spring):
+            spring(duration, frame, on_done=on_done)
+        else:  # 兼容旧 App / 测试桩
+            app.animate(duration, frame, on_done=on_done)
+
     def push(self, page_cls, props=None, animate=True,
              on_show=None, on_hide=None, on_result=None):
         """压入新页；旧页收到 on_hide，新页收到 on_show。
@@ -263,7 +275,7 @@ class Navigator:
                     _mark_move(prev_node, 0)
                     prev_node.props["x"] = 0
 
-            self.app.animate(0.26, frame, on_done=done)
+            self._animate(0.26, frame, on_done=done)
         return page_node
 
     def pop(self, animate=True, result=_NO_RESULT):
@@ -294,10 +306,66 @@ class Navigator:
                     under_node.props["x"] = -0.35 * width * (1.0 - t)
                     _mark_move(under_node, under_node.props["x"])
 
-            self.app.animate(0.22, frame, on_done=finish)
+            self._animate(0.22, frame, on_done=finish)
         else:
             finish()
         return page_node
+
+    # ---- Predictive Back 预览（Android 16 手势） ----
+
+    def begin_back_preview(self, progress):
+        """边缘拖动时把栈顶页随进度右移，露出下一层页面作为背景。
+
+        只做位移（renderer 无 scale 变换），进度 p=0..1 对应整屏宽度；
+        底层页同步从 -0.35w 回正，形成「上页让开、家页浮现」的预览感。
+        """
+        if self.depth <= 1:
+            return
+        p = max(0.0, min(1.0, float(progress)))
+        width = self._width()
+        wrapper = self.stack[-1][0]
+        wrapper.props["x"] = p * width
+        _mark_move(wrapper, wrapper.props["x"])
+        under = self.stack[-2][0]
+        under.props["x"] = -0.35 * width * (1.0 - p)
+        _mark_move(under, under.props["x"])
+
+    def commit_back(self):
+        """预览已越过临界点：直接落定返回（预览位移即终态，无需再动画）。"""
+        if self.depth <= 1:
+            return
+        under = self.stack[-2][0]
+        _mark_move(under, 0)
+        under.props["x"] = 0
+        self.pop(animate=False)
+
+    def cancel_back(self):
+        """未越过临界点：弹簧把两页回弹到原位。"""
+        if self.depth <= 1:
+            return
+        wrapper = self.stack[-1][0]
+        under = self.stack[-2][0]
+        start = float(wrapper.props.get("x") or 0)
+        under_start = float(under.props.get("x") or 0)
+        if start <= 0 and under_start >= 0:
+            wrapper.props["x"] = 0
+            under.props["x"] = 0
+            return
+
+        def frame(t):
+            wrapper.props["x"] = start * (1.0 - t)
+            _mark_move(wrapper, wrapper.props["x"])
+            under.props["x"] = under_start * (1.0 - t)
+            _mark_move(under, under.props["x"])
+
+        if self.app is not None:
+            try:
+                easing = _motion.spring(*_motion.SPATIAL_SPRING)
+            except Exception:
+                easing = None
+            self.app.animate(0.22, frame, easing=easing)
+        else:
+            frame(1.0)
 
     def replace(self, page_cls, props=None, animate=False):
         if self.stack:

@@ -50,6 +50,10 @@ class App:
         self._animations = []
         self._tick_hooks = []
         self._dirty = True
+        # Predictive Back 边缘拖拽状态（见 feed / _handle_back_gesture）。
+        self._back_gesture = None
+        self.back_edge = 24.0        # 左边缘触发区宽度（逻辑像素）
+        self.back_commit = 0.35      # 越过该比例松手即返回
 
     # ---- 生命周期 ----
 
@@ -264,7 +268,78 @@ class App:
 
     def feed(self, kind, x, y, pointer=0, now=None, x2=None, y2=None, count=1):
         """手工投递一个指针事件：kind = down / pointerdown / move / up / pointerup / cancel。"""
+        if self._handle_back_gesture(kind, x, y, pointer, count):
+            return
         self.pointer.handle(kind, x, y, pointer=pointer, count=count, now=now, x2=x2, y2=y2)
+
+    # ---- Predictive Back 边缘手势 ----
+
+    def _haptic(self, ms=12):
+        """临界点轻震一次；无 JNI / 桌面环境静默跳过。"""
+        try:
+            from ..sdk import Vibrator
+            Vibrator.vibrate(ms)
+        except Exception:
+            pass
+
+    def _handle_back_gesture(self, kind, x, y, pointer, count):
+        """左边缘横拖预览上一屏：过临界返回，未过簧回。
+
+        返回 True 表示本事件已被手势吃掉，不再下发给指针状态机。
+        """
+        g = self._back_gesture
+        if count > 1:
+            # 多指介入：放弃预览并回弹。
+            if g is not None:
+                g["nav"].cancel_back()
+                self._back_gesture = None
+            return False
+        if kind == "down":
+            if g is not None or x > self.back_edge:
+                return False
+            nav = _resolve_navigator(self)
+            if nav is None or nav.depth <= 1:
+                return False
+            self._back_gesture = {
+                "nav": nav, "sx": x, "sy": y, "progress": 0.0,
+                "active": False, "vibrated": False,
+            }
+            return True
+        if g is None:
+            return False
+        if kind == "move":
+            dx = x - g["sx"]
+            if not g["active"]:
+                # 横向位移超过阈值且主导方向为水平才进入预览，避免吃掉纵向滚动。
+                if abs(dx) > 8 and abs(dx) > abs(y - g["sy"]):
+                    g["active"] = True
+                else:
+                    return False
+            if g["active"]:
+                width = float(self.width or 360)
+                progress = max(0.0, dx) / max(1.0, width)
+                g["progress"] = min(1.0, progress)
+                g["nav"].begin_back_preview(g["progress"])
+                if not g["vibrated"] and g["progress"] >= self.back_commit:
+                    g["vibrated"] = True          # 越过临界点触发一次触觉
+                    self._haptic()
+                return True
+            return False
+        if kind in ("up", "cancel"):
+            active = g["active"]
+            nav = g["nav"]
+            progress = g["progress"]
+            self._back_gesture = None
+            if not active:
+                return False
+            if kind == "cancel" or progress < self.back_commit:
+                nav.cancel_back()
+            else:
+                if not g["vibrated"]:
+                    self._haptic()
+                nav.commit_back()
+            return True
+        return False
 
     def feed_wheel(self, dx, dy, now=None):
         """手工投递滚轮事件（Android 的 ACTION_SCROLL / 桌面鼠标滚轮）。"""
@@ -380,6 +455,20 @@ class App:
         except Exception as exc:
             _warn(f"动画首帧失败: {exc}")
         return anim
+
+    def spring(self, duration, on_frame, on_done=None, kind="spatial"):
+        """弹簧动效便捷入口：复用 motion.spring 的 Expressive 令牌。
+
+        kind="spatial" 用于位置/尺寸/形状（可轻微回弹）；"effects" 用于颜色/
+        透明度（阻尼 1.0 不过冲，避免闪烁）。任何异常退回默认 ease。
+        """
+        easing = None
+        try:
+            from . import motion as _motion
+            easing = _motion.spring("expressive", "default", kind)
+        except Exception as exc:
+            _warn(f"spring easing 生成失败: {exc}")
+        return self.animate(duration, on_frame, easing=easing, on_done=on_done)
 
     def _run_animations(self, now):
         if not self._animations:

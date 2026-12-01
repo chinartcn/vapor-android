@@ -77,6 +77,14 @@ def install_all() -> None:
 def _resolve_theme(seed, dark: bool):
     from Vapor.theme import Theme, baseline_dark, baseline_light, seed_to_scheme
 
+    if seed is None:
+        # 未显式指定主色时，回退到系统壁纸取色（Android 宿主写入
+        # VAPOR_SYSTEM_SEED）；都没有则 system_seed() 返回 M3 基线紫。
+        try:
+            from Vapor.theme.dynamic_color import system_seed
+            seed = system_seed()
+        except Exception:
+            seed = None
     if seed is not None:
         value = int(seed, 0) if isinstance(seed, str) else int(seed)
         return seed_to_scheme(value, dark=bool(dark))
