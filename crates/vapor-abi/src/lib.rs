@@ -144,6 +144,29 @@ pub struct VaporApi {
     pub fb_present_dirty: unsafe extern "C" fn(*const VaporRect, i32) -> i32,
 }
 
+/// GPU 形状绘制命令（纯数据，`Copy`）。
+///
+/// Python 调用绘图原语时由 `vapor-raster` 追加到队列，present 时由 `vapor-gfx`
+/// 在 GPU 上执行。坐标为物理像素，颜色分量为 0..1。
+/// op: 0=clear 1=fill_rect 2=round_rect/squircle 3=gradient 4=disc 5=ring 6=line 8=gradient_vertical
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VaporShapeCmd {
+    pub op: u32,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+    pub p0: f32,
+    pub p1: f32,
+    pub p2: f32,
+    pub p3: f32,
+}
+
 /// C 扩展入口：`int vapor_ext_init(VaporApi* api)`。
 pub type VaporExtInitFn = unsafe extern "C" fn(*mut VaporApi) -> i32;
 

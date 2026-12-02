@@ -76,6 +76,12 @@ mod gles {
         pub fn glDeleteProgram(prog: u32);
         pub fn glDeleteTextures(n: i32, tex: *const u32);
         pub fn glDeleteBuffers(n: i32, buf: *const u32);
+        pub fn glEnable(cap: u32);
+        pub fn glDisable(cap: u32);
+        pub fn glBlendFunc(sfactor: u32, dfactor: u32);
+        pub fn glScissor(x: i32, y: i32, w: i32, h: i32);
+        pub fn glUniform2f(loc: i32, x: f32, y: f32);
+        pub fn glUniform4f(loc: i32, x: f32, y: f32, z: f32, w: f32);
     }
 
     pub const GL_TEXTURE_2D: u32 = 0x0DE1;
@@ -96,6 +102,10 @@ mod gles {
     pub const GL_FRAGMENT_SHADER: u32 = 0x8B30;
     pub const GL_COMPILE_STATUS: u32 = 0x8B81;
     pub const GL_LINK_STATUS: u32 = 0x8B82;
+    pub const GL_BLEND: u32 = 0x0BE2;
+    pub const GL_ONE: u32 = 1;
+    pub const GL_ONE_MINUS_SRC_ALPHA: u32 = 0x0303;
+    pub const GL_SCISSOR_TEST: u32 = 0x0C11;
     pub const EGL_OPENGL_ES3_BIT: i32 = 0x00000040;
     pub const EGL_OPENGL_ES2_BIT: i32 = 0x00000004;
     // EGL 属性 key（此前把 EGL_SURFACE_TYPE=0x3033 误当成 EGL_RENDERABLE_TYPE，
@@ -312,6 +322,8 @@ mod gles {
                 // 一直为 null，eglMakeCurrent(d, null, null, ctx) 在部分驱动上仍返回 1
                 // （surfaceless 绑定），随后 eglSwapBuffers(d, null) 每帧报 EGL_BAD_SURFACE。
                 if self.display.is_null() || self.surface.is_null() || self.context.is_null() {
+                    // 丢弃本帧形状命令，避免无效上下文下队列无限增长。
+                    let _ = vapor_state::take_shapes();
                     return;
                 }
                 // EGL 上下文是「线程本地」的：init 在 surfaceCreated 回调（主线程）里完成，
@@ -375,6 +387,9 @@ mod gles {
                 }
                 glUseProgram(self.program);
                 glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+                // 底图（文字/图片）之后叠加 GPU 几何形状层。每帧只取一次命令队列。
+                let shapes = vapor_state::take_shapes();
+                gles::draw_shapes_gpu(&shapes, w, h, self.vbo);
                 if eglSwapBuffers(self.display, self.surface) == 0 {
                     // 限流：只在首次失败记日志，避免每帧刷屏淹没其他信息。
                     if !SWAP_ERR_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -386,6 +401,19 @@ mod gles {
                 }
             }
         }
+    }
+
+    #[path = "gles_shapes.rs"]
+    mod shapes;
+
+    /// 形状 GPU 绘制的可见性桥接（mod gles 外不可直接访问私有 shapes）。
+    pub(super) fn draw_shapes_gpu(cmds: &[vapor_abi::VaporShapeCmd], w: i32, h: i32, vbo: u32) {
+        shapes::draw_shapes(cmds, w, h, vbo);
+    }
+
+    /// 上下文重建后作废旧 program（下次绘制重新编译）。
+    pub(super) fn reset_shapes() {
+        shapes::reset_program();
     }
 }
 
@@ -492,6 +520,7 @@ pub fn destroy() {
                 glDeleteBuffers(1, &gl.vbo);
                 glDeleteTextures(1, &gl.texture);
                 glDeleteProgram(gl.program);
+                gles::reset_shapes();
                 eglMakeCurrent(gl.display, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
                 eglDestroySurface(gl.display, gl.surface);
                 eglDestroyContext(gl.display, gl.context);

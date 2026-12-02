@@ -11,3 +11,5 @@ crate-type = ["rlib"]
 
 [dependencies]
 pyo3 = { version = "0.30", features = ["abi3-py310"] }
+vapor-abi = { path = "../vapor-abi" }
+vapor-state = { path = "../vapor-state" }

@@ -7,6 +7,31 @@
 
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
+use vapor_abi::VaporShapeCmd;
+
+/// 0xAARRGGBB → 归一化 (r,g,b,a)，供 GPU 形状命令使用。
+#[inline]
+fn rgba(color: u32) -> (f32, f32, f32, f32) {
+    (
+        ((color >> 16) & 0xFF) as f32 / 255.0,
+        ((color >> 8) & 0xFF) as f32 / 255.0,
+        (color & 0xFF) as f32 / 255.0,
+        ((color >> 24) & 0xFF) as f32 / 255.0,
+    )
+}
+
+/// 追加一条 GPU 形状命令（几何原语的生产渲染路径）。
+///
+/// 铁律：几何原语禁止再逐像素写帧缓冲；`*_impl` 仅保留给单元测试与非 Android 降级。
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn push_shape(op: u32, x: f32, y: f32, w: f32, h: f32, color: u32,
+              p0: f32, p1: f32, p2: f32, p3: f32) {
+    let (r, g, b, a) = rgba(color);
+    vapor_state::push_shape(VaporShapeCmd {
+        op, x, y, w, h, r, g, b, a, p0, p1, p2, p3,
+    });
+}
 
 #[inline]
 fn idx(x: i32, y: i32, w: i32) -> usize {
@@ -613,9 +638,9 @@ impl Canvas {
 
     #[pyo3(signature = (x, y, w, h, color))]
     fn fill_rect(&self, x: i32, y: i32, w: i32, h: i32, color: u32) -> PyResult<()> {
-        let (cw, ch) = (self.pw, self.ph);
         let (x, y, w, h) = self.scale_rect(x, y, w, h);
-        with_pixels(self.addr, self.len, |data| fill_rect_impl(data, cw, ch, x, y, w, h, color))
+        push_shape(1, x as f32, y as f32, w as f32, h as f32, color, 0.0, 0.0, 0.0, 0.0);
+        Ok(())
     }
 
     fn rect(&self, x: i32, y: i32, w: i32, h: i32, color: u32) -> PyResult<()> {
@@ -648,7 +673,6 @@ impl Canvas {
 
     #[pyo3(signature = (x0, y0, x1, y1, color, width=1))]
     fn line(&self, x0: i32, y0: i32, x1: i32, y1: i32, color: u32, width: i32) -> PyResult<()> {
-        let (w, h) = (self.pw, self.ph);
         let x0 = self.scale_pt(x0);
         let y0 = self.scale_pt(y0);
         let x1 = self.scale_pt(x1);
@@ -658,7 +682,10 @@ impl Canvas {
         } else {
             ((width.max(1) as f32 * self.scale).round() as i32).max(1)
         };
-        with_pixels(self.addr, self.len, |data| line_impl(data, w, h, x0, y0, x1, y1, color, width))
+        // op=6：uRect 承载线段两端点，p0 为线宽。
+        push_shape(6, x0 as f32, y0 as f32, x1 as f32, y1 as f32, color,
+                   width.max(1) as f32, 0.0, 0.0, 0.0);
+        Ok(())
     }
 
     fn hline(&self, x: i32, y: i32, w: i32, color: u32) -> PyResult<()> {
@@ -670,25 +697,28 @@ impl Canvas {
     }
 
     fn disc(&self, cx: i32, cy: i32, r: i32, color: u32) -> PyResult<()> {
-        let (w, h) = (self.pw, self.ph);
         let cx = self.scale_pt(cx);
         let cy = self.scale_pt(cy);
-        let r = self.scale_pt(r);
-        with_pixels(self.addr, self.len, |data| disc_impl(data, w, h, cx, cy, r, color))
+        let r = self.scale_pt(r).max(0);
+        push_shape(4, (cx - r) as f32, (cy - r) as f32,
+                   (2 * r) as f32, (2 * r) as f32, color, r as f32, 0.0, 0.0, 0.0);
+        Ok(())
     }
 
     #[pyo3(signature = (cx, cy, r, color, width=1))]
     fn ring(&self, cx: i32, cy: i32, r: i32, color: u32, width: i32) -> PyResult<()> {
-        let (w, h) = (self.pw, self.ph);
         let cx = self.scale_pt(cx);
         let cy = self.scale_pt(cy);
-        let r = self.scale_pt(r);
+        let r = self.scale_pt(r).max(0);
         let width = if self.scale == 1.0 {
             width
         } else {
             ((width.max(1) as f32 * self.scale).round() as i32).max(1)
         };
-        with_pixels(self.addr, self.len, |data| ring_impl(data, w, h, cx, cy, r, width, color))
+        push_shape(5, (cx - r) as f32, (cy - r) as f32,
+                   (2 * r) as f32, (2 * r) as f32, color,
+                   r as f32, width.max(1) as f32, 0.0, 0.0);
+        Ok(())
     }
 
     #[pyo3(signature = (cx, cy, r, color, width=1))]
@@ -722,12 +752,11 @@ impl Canvas {
 
     #[pyo3(signature = (x, y, w, h, radius, color))]
     fn round_rect(&self, x: i32, y: i32, w: i32, h: i32, radius: i32, color: u32) -> PyResult<()> {
-        let (cw, ch) = (self.pw, self.ph);
         let (x, y, w, h) = self.scale_rect(x, y, w, h);
         let radius = self.scale_pt(radius);
-        with_pixels(self.addr, self.len, |data| {
-            round_rect_impl(data, cw, ch, x, y, w, h, radius, color)
-        })
+        push_shape(2, x as f32, y as f32, w as f32, h as f32, color,
+                   radius as f32, 0.0, 0.0, 0.0);
+        Ok(())
     }
 
     #[pyo3(signature = (x, y, w, h, radius))]
@@ -749,26 +778,23 @@ impl Canvas {
 
     #[pyo3(signature = (x, y, w, h, radius, color, n=4.5))]
     fn squircle(&self, x: i32, y: i32, w: i32, h: i32, radius: i32, color: u32, n: f64) -> PyResult<()> {
-        let (cw, ch) = (self.pw, self.ph);
         let (x, y, w, h) = self.scale_rect(x, y, w, h);
         let radius = self.scale_pt(radius);
-        with_pixels(self.addr, self.len, |data| {
-            if n > 2.0 {
-                squircle_impl(data, cw, ch, x, y, w, h, n, color)
-            } else {
-                // n <= 2：直接按圆角矩形绘制，与 round_rect 像素完全一致。
-                round_rect_impl(data, cw, ch, x, y, w, h, radius, color)
-            }
-        })
+        // op=2 + p1=n：shader 在 n>2 时走超椭圆，否则退化为普通圆角。
+        let n = if n > 2.0 { n as f32 } else { 0.0 };
+        push_shape(2, x as f32, y as f32, w as f32, h as f32, color,
+                   radius as f32, n, 0.0, 0.0);
+        Ok(())
     }
 
     #[pyo3(signature = (x, y, w, h, c1, c2, vertical=false))]
     fn gradient(&self, x: i32, y: i32, w: i32, h: i32, c1: u32, c2: u32, vertical: bool) -> PyResult<()> {
-        let (cw, ch) = (self.pw, self.ph);
         let (x, y, w, h) = self.scale_rect(x, y, w, h);
-        with_pixels(self.addr, self.len, |data| {
-            gradient_impl(data, cw, ch, x, y, w, h, c1, c2, vertical)
-        })
+        let (r2, g2, b2, a2) = rgba(c2);
+        push_shape(if vertical { 8 } else { 3 },
+                   x as f32, y as f32, w as f32, h as f32, c1,
+                   r2, g2, b2, a2);
+        Ok(())
     }
 
     /// 从 Python 传入的 RGBA8888 缓冲 blit 到画布（物理像素坐标，Python 侧已换算）。

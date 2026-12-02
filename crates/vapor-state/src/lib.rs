@@ -4,7 +4,25 @@
 use std::collections::VecDeque;
 use std::ffi::CString;
 use std::sync::{Mutex, OnceLock};
-use vapor_abi::{VaporEvent, VaporFramebuffer, VAPOR_ERR_STATE, VAPOR_OK};
+use vapor_abi::{VaporEvent, VaporFramebuffer, VaporShapeCmd, VAPOR_ERR_STATE, VAPOR_OK};
+
+/// 待由 GPU 执行的形状命令队列。Python 渲染线程 push，presenter 线程 consume。
+static SHAPE_CMDS: Mutex<Vec<VaporShapeCmd>> = Mutex::new(Vec::new());
+
+/// 追加一条 GPU 形状命令（绘图原语调用时）。
+pub fn push_shape(cmd: VaporShapeCmd) {
+    if let Ok(mut q) = SHAPE_CMDS.lock() {
+        q.push(cmd);
+    }
+}
+
+/// 取走当前帧的全部形状命令并清空（present 时调用）。
+pub fn take_shapes() -> Vec<VaporShapeCmd> {
+    SHAPE_CMDS
+        .lock()
+        .map(|mut q| std::mem::take(&mut *q))
+        .unwrap_or_default()
+}
 
 pub const DEFAULT_W: i32 = 720;
 pub const DEFAULT_H: i32 = 1280;
