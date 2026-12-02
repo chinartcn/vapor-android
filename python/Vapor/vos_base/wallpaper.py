@@ -11,19 +11,16 @@ from ..sdk import MediaBridge
 
 __all__ = ["get_state", "load_system", "set_custom", "reset", "blit_cover"]
 
-_state = None
+_state = core.shared_state(lambda: {
+    "image": core.ref(None),
+    "source": core.ref(None),
+    "loading": core.ref(False),
+})
 
 
 def get_state():
     """返回单例状态 ``{image, source, loading}``（均为 ref）。"""
-    global _state
-    if _state is None:
-        _state = {
-            "image": core.ref(None),
-            "source": core.ref(None),
-            "loading": core.ref(False),
-        }
-    return _state
+    return _state.get()
 
 
 def load_system():

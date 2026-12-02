@@ -1189,8 +1189,8 @@ class MdMusicApp(Component):
                     pass
 
         cover_box.props["paint"] = paint_cover
-        # 封面变化时让 bind_attr 标记该节点脏区，下一帧重画。
-        r.bind_attr(cover_box, "_cover", lambda: st["cover"].value)
+        # 封面变化时标脏 cover 节点，下一帧重画（正式 paint 绑定，不用假属性）。
+        r.bind_paint(cover_box, lambda: st["cover"].value)
         content.add(cover_box)
 
         title = _label(r, lambda: music.current_field("title"), "headlineSmall",

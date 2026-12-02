@@ -286,6 +286,16 @@ class Renderer:
 
         self._new_effect(apply, node=node)
 
+    def bind_paint(self, node, getter):
+        """建立 paint 节点的响应式依赖：getter 变化即标脏该节点，不写假属性。"""
+        def apply():
+            try:
+                getter()   # 只求值以建立依赖；标脏由 _new_effect(node=node) 完成
+            except Exception as exc:
+                _warn(f"paint 绑定求值失败: {exc}")
+
+        self._new_effect(apply, node=node)
+
     def bind_text(self, node, getter):
         def apply():
             try:

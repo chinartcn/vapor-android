@@ -12,73 +12,62 @@ import time
 from urllib.parse import quote
 
 from .. import core
-from ..sdk import MediaBridge, arg_str, call_static, find_class
+from ..sdk import AUDIO_ERROR_SLOT, MediaBridge, arg_str
 
 _ITUNES = ("https://itunes.apple.com/search?term={q}"
            "&media=music&entity=song&limit={n}&country=cn")
 # iTunes 只提供 30 秒试听，trackTimeMillis 是整首时长，不能当播放时长用。
 _PREVIEW_MS = 30000
 _POLL_MIN_S = 0.1      # 进度轮询降频：每 100ms 一次，而不是每帧 3 次 JNI
-_HOST = "com/vapor/RendererActivity"
 
-_state = None
 _search_ref = None
 _search_stop = None     # core.watch 的停止函数，reset_state 时必须调用
 _cover_gen = 0
-_tick_app = None
 _last_poll = 0.0
 
 
+def _reset_extras():
+    """shared_state.reset() 的应用侧清理：停 watch、清搜索/封面/节流游标。"""
+    global _search_ref, _search_stop, _cover_gen, _last_poll
+    if _search_stop is not None:
+        _search_stop()
+        _search_stop = None
+    _search_ref = None
+    _cover_gen = 0
+    _last_poll = 0.0
+
+
+_state = core.shared_state(
+    lambda: {
+        "query": core.ref(""),
+        "queue": core.ref([]),
+        "index": core.ref(0),
+        "playing": core.ref(False),
+        "position_ms": core.ref(0),
+        "duration_ms": core.ref(0),
+        "cover": core.ref(None),      # (rgba, sw, sh)
+        "lyric": core.ref([]),
+        "error": core.ref(""),        # 最近一次播放失败信息（成功后清空）
+    },
+    reset_hook=_reset_extras,
+)
+
+
 def get_state():
-    global _state
-    if _state is None:
-        _state = {
-            "query": core.ref(""),
-            "queue": core.ref([]),
-            "index": core.ref(0),
-            "playing": core.ref(False),
-            "position_ms": core.ref(0),
-            "duration_ms": core.ref(0),
-            "cover": core.ref(None),      # (rgba, sw, sh)
-            "lyric": core.ref([]),
-            "error": core.ref(""),        # 最近一次播放失败信息（成功后清空）
-        }
+    st = _state.get()
     _ensure_tick()
-    return _state
+    return st
 
 
 def reset_state():
     """清空模块状态（测试隔离 / 诊断用）。"""
-    global _state, _search_ref, _search_stop, _cover_gen, _tick_app, _last_poll
-    if _search_stop is not None:
-        _search_stop()
-        _search_stop = None
-    _state = None
-    _search_ref = None
-    _cover_gen = 0
-    _tick_app = None
-    _last_poll = 0.0
+    _state.reset()
 
 
 def _ensure_tick():
-    """把进度轮询常驻到当前 App，不随音乐页销毁而注销。
-
-    否则按 Home 回桌面后 ``tick_poll`` 被 cleanup 注销，首曲播完不再自动切歌。
-    每个 App 实例只注册一次；``tick_poll`` 内部有空转保护，常驻开销可忽略。
-    """
-    global _tick_app
-    try:
-        from ..ui.app import App
-    except Exception:
-        return
-    app = getattr(App, "current", None)
-    if app is None or app is _tick_app:
-        return
-    try:
-        app.on_tick(tick_poll)
-        _tick_app = app
-    except Exception:
-        pass
+    """兼容薄壳：转调框架级 persistent_tick，不随音乐页销毁而注销。"""
+    from ..ui.app import persistent_tick
+    persistent_tick("music.poll", tick_poll)
 
 
 # ---------------------------------------------------------------------------
@@ -130,13 +119,35 @@ def parse_itunes(json_text):
 # ---------------------------------------------------------------------------
 
 def _java(method, sig, args=None, ret="v", default=None):
-    """调用宿主静态方法；无 SDK / 调用失败时返回默认值，绝不拖垮 UI。"""
+    """兼容薄壳：把旧 method 调用映射到 MediaBridge 的正式方法。
+
+    保留此函数是为了不破坏按 method 名 patch 的既有测试；
+    它本身不再直接调 find_class/call_static，JNI 签名契约集中在 sdk.py。
+    """
+    _map = {
+        "playAudio": lambda: MediaBridge.play_audio(_arg_text(args)),
+        "pauseAudio": MediaBridge.pause_audio,
+        "resumeAudio": MediaBridge.resume_audio,
+        "consumeAudioError": AUDIO_ERROR_SLOT.get,
+        "audioPosition": MediaBridge.audio_position,
+        "audioDuration": MediaBridge.audio_duration,
+        "audioPlaying": MediaBridge.audio_playing,
+    }
+    fn = _map.get(method)
+    if fn is None:
+        return default
     try:
-        cls = find_class(_HOST)
-        res = call_static(cls, method, sig, list(args or []), ret=ret)
-        return res.get("v", default)
+        return fn()
     except Exception:
         return default
+
+
+def _arg_text(args):
+    """从旧的 JNI args 形态里取出第一个字符串参数。"""
+    try:
+        return str((args or [0])[0].get("v", ""))
+    except Exception:
+        return ""
 
 
 # ---------------------------------------------------------------------------
