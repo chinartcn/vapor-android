@@ -211,9 +211,21 @@ echo "[ok] stdlib: $(du -sh "$ASSETS_PY/stdlib" | cut -f1)，lib-dynload arm64/a
 # PyO3 扩展（Vapor._core / _ui / _sdk）
 # CI 的 apk job 已通过 artifact 预置 build/pyext，此时设 VAPOR_SKIP_PYEXT=1 直接复用，
 # 避免重复交叉编译三个 crate × 两架构。
+# 但源码比 .so 新时必须重建：否则会出现「新 Python 包 + 旧原生扩展」的 ABI 错配
+# （典型症状：Canvas.__new__() 参数个数不匹配 → 首帧黑屏）。
+reuse_pyext=0
 if [ "${VAPOR_SKIP_PYEXT:-0}" = "1" ] \
    && [ -f "build/pyext/arm64-v8a/Vapor/_core.so" ] \
    && [ -f "build/pyext/armeabi-v7a/Vapor/_core.so" ]; then
+  reuse_pyext=1
+  stale="$(find rust crates Cargo.toml Cargo.lock \
+             -newer "build/pyext/armeabi-v7a/Vapor/_core.so" -print -quit 2>/dev/null || true)"
+  if [ -n "$stale" ]; then
+    echo "[warn] 原生扩展比源码旧（$stale），忽略 VAPOR_SKIP_PYEXT，强制重建"
+    reuse_pyext=0
+  fi
+fi
+if [ "$reuse_pyext" = "1" ]; then
   echo "[reuse] 复用已有 PyO3 扩展（VAPOR_SKIP_PYEXT=1，跳过交叉编译）"
 else
   ./scripts/build_android_pyext.sh

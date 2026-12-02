@@ -47,7 +47,7 @@ cargo install cargo-ndk
 |---|---|---|---|
 | `VAPOR_APP` | `showcase` | build_all | 逻辑包：`showcase`（协议演示）或 `vapor_os`（Vapor OS 系统界面） |
 | `VAPOR_STATIC_PYTHON` | `0` | build_all / renderer build.rs | `1`：arm32 的 libpython 静态链入 `libvapor.so`，APK 内不再有独立 `libpython3.15.so`；arm64 仍用官方 `.so` |
-| `VAPOR_SKIP_PYEXT` | `0` | build_all | `1` 且 `build/pyext/<abi>/Vapor/_core.so` 已存在时复用扩展，跳过交叉编译 |
+| `VAPOR_SKIP_PYEXT` | `0` | build_all | `1` 且 `build/pyext/<abi>/Vapor/_core.so` 已存在时复用扩展；若 `rust/`、`crates/`、`Cargo.toml`、`Cargo.lock` 中有文件比该 `.so` 新，会自动忽略本开关并强制重建 |
 | `VAPOR_REBUILD_CPYTHON` | `0` | build_cpython | `1`：忽略仓库 `lib/` 中预置的 libpython，强制从源码重建 |
 | `VAPOR_OFFLINE` | `0` | build_cpython | `1`：禁止联网，构建输入必须已在 `vendor/` |
 | `VAPOR_FREEZE_VAPOR` | `1` | build_cpython | 把 Vapor 启动链冻结进 arm32 libpython，减少启动期编译；仅 arm32 生效 |
@@ -236,4 +236,4 @@ python3 scripts/install_to_cpython.py --dest /tmp/sp --abi arm32 --no-native
 | `VAPOR_STATIC_PYTHON=1 但未找到 arm32 libpython3.15.a` | 只有源码构建的 arm32 产出 `.a`；先跑 `build_cpython.sh arm32`（不要用 `reuse` 只拿包） |
 | `9009` / `Setuptools` 报错 | 宿主缺 `setuptools`/`wheel`；`build_all.sh` 会自动 pip 安装 |
 | `aapt2 ... does not override` | 新增资源时缺 `--auto-add-overlay`；脚本已处理，手改命令时注意 |
-| APK 装上但黑屏/闪退 | 确认 `assets/python/stdlib/stdlib.zip` 与 `site-packages/Vapor` 未被打包进程清掉；对比 APK 内 `Vapor/vos/music.py` 是否最新 |
+| APK 装上但黑屏/闪退 | 先看 logcat 首条异常。若为 `Canvas.__new__() takes N positional arguments but M were given`，说明 assets 里的 Python 包与 `_core.so` 版本错配（旧扩展被复用）：删 `build/pyext` 后重跑 `./scripts/build_android_pyext.sh`，再完整 `build_all.sh`；安装前卸载旧版或清除应用数据（设备侧 `files/` 解压缓存也会保留旧 `.so`） |
