@@ -389,7 +389,7 @@ mod gles {
                 glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
                 // 底图（文字/图片）之后叠加 GPU 几何形状层。每帧只取一次命令队列。
                 let shapes = vapor_state::take_shapes();
-                gles::draw_shapes_gpu(&shapes, w, h, self.vbo);
+                self::draw_shapes_gpu(&shapes, w, h, self.vbo);
                 if eglSwapBuffers(self.display, self.surface) == 0 {
                     // 限流：只在首次失败记日志，避免每帧刷屏淹没其他信息。
                     if !SWAP_ERR_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
