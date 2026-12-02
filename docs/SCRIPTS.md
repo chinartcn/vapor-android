@@ -48,7 +48,7 @@ cargo install cargo-ndk
 | `VAPOR_APP` | `showcase` | build_all | 逻辑包：`showcase`（协议演示）或 `vapor_os`（Vapor OS 系统界面） |
 | `VAPOR_STATIC_PYTHON` | `0` | build_all / renderer build.rs | `1`：arm32 的 libpython 静态链入 `libvapor.so`，APK 内不再有独立 `libpython3.15.so`；arm64 仍用官方 `.so` |
 | `VAPOR_SKIP_PYEXT` | `0` | build_all | `1` 且 `build/pyext/<abi>/Vapor/_core.so` 已存在时复用扩展；若 `rust/`、`crates/`、`Cargo.toml`、`Cargo.lock` 中有文件比该 `.so` 新，会自动忽略本开关并强制重建 |
-| `VAPOR_REBUILD_CPYTHON` | `0` | build_cpython | `1`：忽略仓库 `lib/` 中预置的 libpython，强制从源码重建 |
+| `VAPOR_REBUILD_CPYTHON` | `0` | build_cpython | `1`：忽略仓库 `lib/` 中预置的 libpython，强制从源码重建；不设时也会在 `python/Vapor` 比 `.frozen-vapor` 新时自动重冻 arm32 |
 | `VAPOR_OFFLINE` | `0` | build_cpython | `1`：禁止联网，构建输入必须已在 `vendor/` |
 | `VAPOR_FREEZE_VAPOR` | `1` | build_cpython | 把 Vapor 启动链冻结进 arm32 libpython，减少启动期编译；仅 arm32 生效 |
 | `VAPOR_PATCHELF_PREFIX` | `/workspace/.pytools` | build_all | 静态模式下自动安装 `patchelf` 的前缀 |
@@ -131,7 +131,7 @@ VAPOR_APP=vapor_os VAPOR_STATIC_PYTHON=1 VAPOR_SKIP_PYEXT=1 ./scripts/build_all.
 - **arm32**：官方无包，从 `Python-3.15.2.tgz` 交叉编译，需要**同版本**宿主解释器（缺失时自动构建到 `build/host-python/install`）。
 - **libffi**：CPython 3.15 的 `_ctypes` 依赖系统 libffi，NDK sysroot 没有头文件，脚本会交叉编译静态 libffi 3.4.6 到 `build/libffi/arm32`。
 - **Makefile 修正**：NDK 缺少 zstd/lzma/readline 开发库，脚本从模块列表移除 `_remote_debugging`、`_zstd`、`_lzma`、`readline`（核心解释器、zlib、sqlite3、ctypes 保留）。
-- **冻结**：`VAPOR_FREEZE_VAPOR=1`（默认）时把 Vapor 启动链冻结进 arm32 libpython，产物带 `.frozen-vapor` 标记。
+- **冻结**：`VAPOR_FREEZE_VAPOR=1`（默认）时把 Vapor 启动链冻结进 arm32 libpython，产物带 `.frozen-vapor` 标记。若 `python/Vapor` 下有文件比该标记新，脚本会判定冻结过期并**强制重建 arm32**；开启冻结时也不会复用 `lib/` 里预置的 libpython（其冻结内容无法保证与源码一致）。
 - **下载校验**：tzg / arm64 包 / libffi 均有内置 SHA256；优先使用 `vendor/` 离线源。
 
 ### 5.3 产物与校验
@@ -236,4 +236,5 @@ python3 scripts/install_to_cpython.py --dest /tmp/sp --abi arm32 --no-native
 | `VAPOR_STATIC_PYTHON=1 但未找到 arm32 libpython3.15.a` | 只有源码构建的 arm32 产出 `.a`；先跑 `build_cpython.sh arm32`（不要用 `reuse` 只拿包） |
 | `9009` / `Setuptools` 报错 | 宿主缺 `setuptools`/`wheel`；`build_all.sh` 会自动 pip 安装 |
 | `aapt2 ... does not override` | 新增资源时缺 `--auto-add-overlay`；脚本已处理，手改命令时注意 |
+| 启动动画卡半途 / `AttributeError: 'App' object has no attribute 'spring'` | `<frozen Vapor.ui.app>` 是旧冻结产物，应用代码调用了新框架方法。跑 `VAPOR_REBUILD_CPYTHON=1 ./scripts/build_cpython.sh all` 重新冻结后完整出包；装前清除应用数据 |
 | APK 装上但黑屏/闪退 | 先看 logcat 首条异常。若为 `Canvas.__new__() takes N positional arguments but M were given`，说明 assets 里的 Python 包与 `_core.so` 版本错配（旧扩展被复用）：删 `build/pyext` 后重跑 `./scripts/build_android_pyext.sh`，再完整 `build_all.sh`；安装前卸载旧版或清除应用数据（设备侧 `files/` 解压缓存也会保留旧 `.so`） |

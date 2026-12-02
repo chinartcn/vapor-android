@@ -101,6 +101,15 @@ force_build() {
   [ "${VAPOR_REBUILD_CPYTHON:-0}" = "1" ]
 }
 
+# 冻结产物是否已过期：python/Vapor 源码比 .frozen-vapor 标记新，说明冻结的
+# Vapor.ui.app/core/template 已落后于仓库代码，直接复用会与新应用出现
+# "App 没有某个新方法"之类的 ABI/API 错配。返回 0 表示需要重冻。
+frozen_stale() {
+  local marker="$1/.frozen-vapor"
+  [ -f "$marker" ] || return 0
+  [ -n "$(find "$ROOT/python/Vapor" -newer "$marker" -print -quit 2>/dev/null || true)" ]
+}
+
 # 定位某个架构产物里的标准库目录（lib/python3.15，含 os.py）。
 stdlib_dir() {
   local root="$1" p
@@ -295,12 +304,23 @@ PYEOF
 
 build_arm32() {
   local d="$OUT/arm32"; mkdir -p "$d"
+  # 冻结是否可用：标记存在且不比 python/Vapor 源码旧。
+  # （只检查标记存在会让旧冻结产物一直复用，应用侧调用新框架方法时直接 AttributeError。）
+  local freeze_ok=1
+  if [ "$FREEZE_VAPOR" = "1" ]; then
+    if [ ! -f "$d/.frozen-vapor" ]; then
+      freeze_ok=0
+    elif frozen_stale "$d"; then
+      echo "[stale] python/Vapor 源码比冻结产物新，强制重建 arm32"
+      freeze_ok=0
+    fi
+  fi
+
   # 已完整源码构建过（有 lib-dynload）则直接跳过，避免 build_all 重复耗时。
-  # 但若开启了 Vapor 冻结且当前产物还没冻过（缺 .frozen-vapor 标记），则必须重建。
   if [ -d "$d/lib/python$PYTHON_MAJOR_MINOR/lib-dynload" ] \
      && [ -n "$(ls -A "$d/lib/python$PYTHON_MAJOR_MINOR/lib-dynload" 2>/dev/null)" ] \
      && ! force_build \
-     && { [ "$FREEZE_VAPOR" != "1" ] || [ -f "$d/.frozen-vapor" ]; }; then
+     && [ "$freeze_ok" = "1" ]; then
     echo "===== arm32: 已存在完整构建，跳过 ====="
     echo "$PYTHON_VERSION" > "$OUT/arm32.version"
     return
@@ -308,7 +328,9 @@ build_arm32() {
 
   local provided; provided="$(provided_lib armeabi-v7a)"
   local provided_dynload="$PROVIDED/armeabi-v7a/lib/python$PYTHON_MAJOR_MINOR/lib-dynload"
-  if [ -n "$provided" ] && ! force_build && [ -d "$provided_dynload" ]; then
+  # 预置 libpython 来自已发布 APK，不能保证含最新冻结的 Vapor；开启冻结时不复用它。
+  if [ -n "$provided" ] && ! force_build && [ -d "$provided_dynload" ] \
+     && [ "$FREEZE_VAPOR" != "1" ]; then
     echo "===== arm32: 复用 $provided（跳过源码交叉编译） ====="
     cp -f "$provided" "$d/libpython$PYTHON_MAJOR_MINOR.so"
     mkdir -p "$d/lib/python$PYTHON_MAJOR_MINOR"
