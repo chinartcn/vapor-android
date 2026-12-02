@@ -68,6 +68,8 @@ vapor/
 └── docs/ARCHITECTURE.md             # 架构详解
 ```
 
+构建与排障文档：[完整构建流程](docs/BUILD.md) · [脚本手册](docs/SCRIPTS.md) · [踩坑记录](docs/PITFALLS.md) · [CI](docs/CI.md)。
+
 ## 2. 核心概念
 
 | 概念 | 说明 |
