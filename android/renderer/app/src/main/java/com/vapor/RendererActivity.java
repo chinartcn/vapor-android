@@ -22,8 +22,6 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.WindowManager;
 
-import androidx.core.content.FileProvider;
-
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -79,8 +77,8 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
     /** 拍照结果（RGBA 载荷，Base64 过桥）；consumePhoto 读取后清空。 */
     private static volatile byte[] pendingPhoto;
 
-    /** 拍照原图的临时输出文件（FileProvider 授权给相机写入）。 */
-    private static volatile File pendingPhotoFile;
+    /** 拍照原图的 MediaStore 输出 Uri（相机写入，读回后删除）。 */
+    private static volatile Uri pendingPhotoUri;
 
     /** 拍照原图最长边上限：足够清晰，又不会让 Base64 载荷过大。 */
     private static final int PHOTO_MAX_SIDE = 1024;
@@ -192,29 +190,34 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
         }
     }
 
-    /** 调起系统相机：优先 EXTRA_OUTPUT 拿原图，FileProvider 不可用时回退缩略图。 */
+    /** 调起系统相机：API 29+ 用 MediaStore 输出拿原图，否则回退缩略图。 */
     public static void takePhoto() {
         final RendererActivity act = activity;
         if (act == null) return;
         act.runOnUiThread(() -> {
             Intent take = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
-            File out = null;
-            try {
-                File dir = new File(act.getCacheDir(), "photos");
-                if (!dir.exists()) dir.mkdirs();
-                out = File.createTempFile("photo_", ".jpg", dir);
-                Uri uri = FileProvider.getUriForFile(
-                        act, act.getPackageName() + ".fileprovider", out);
-                take.putExtra(MediaStore.EXTRA_OUTPUT, uri);
-                take.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                        | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                pendingPhotoFile = out;
-            } catch (Throwable t) {
-                // 包名被改写导致 authority 对不上等：退回缩略图模式，保证拍照可用。
-                android.util.Log.w("vapor", "拍照原图不可用，回退缩略图: " + t);
-                if (out != null) out.delete();
-                out = null;
-                pendingPhotoFile = null;
+            pendingPhotoUri = null;
+            // <29 写 MediaStore 需要存储权限；未申请时直接走缩略图，避免弹一次失败。
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                try {
+                    android.content.ContentValues cv = new android.content.ContentValues();
+                    cv.put(MediaStore.Images.Media.DISPLAY_NAME,
+                            "vapor_" + System.currentTimeMillis() + ".jpg");
+                    cv.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+                    cv.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Vapor");
+                    cv.put(MediaStore.Images.Media.IS_PENDING, 1);
+                    Uri uri = act.getContentResolver().insert(
+                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
+                    if (uri != null) {
+                        take.putExtra(MediaStore.EXTRA_OUTPUT, uri);
+                        take.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                                | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        pendingPhotoUri = uri;
+                    }
+                } catch (Throwable t) {
+                    android.util.Log.w("vapor", "拍照原图不可用，回退缩略图: " + t);
+                    pendingPhotoUri = null;
+                }
             }
             try {
                 act.startActivityForResult(take, REQ_TAKE_PHOTO);
@@ -228,13 +231,13 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
     protected void onActivityResult(int req, int result, Intent data) {
         super.onActivityResult(req, result, data);
         if (req != REQ_TAKE_PHOTO) return;
-        File out = pendingPhotoFile;
-        pendingPhotoFile = null;
+        Uri out = pendingPhotoUri;
+        pendingPhotoUri = null;
         try {
             Bitmap bmp = null;
             if (result == RESULT_OK) {
-                if (out != null && out.length() > 0) {
-                    bmp = decodePhotoFile(out);
+                if (out != null) {
+                    bmp = decodePhotoUri(out);
                 }
                 if (bmp == null && data != null) {   // 回退：相机直接回传的缩略图
                     Bundle b = data.getExtras();
@@ -247,30 +250,46 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
         } catch (Throwable t) {
             android.util.Log.w("vapor", "读取拍照结果失败", t);
         } finally {
-            if (out != null) out.delete();
+            if (out != null) {
+                try { getContentResolver().delete(out, null, null); }
+                catch (Throwable ignored) {}
+            }
         }
     }
 
-    /** 原图按 inSampleSize 采样解码后缩到 PHOTO_MAX_SIDE，避免整张进内存。 */
-    private static Bitmap decodePhotoFile(File file) {
-        BitmapFactory.Options bounds = new BitmapFactory.Options();
-        bounds.inJustDecodeBounds = true;
-        BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
-        int sample = 1;
-        int longSide = Math.max(bounds.outWidth, bounds.outHeight);
-        while (longSide / (sample * 2) >= PHOTO_MAX_SIDE) sample *= 2;
-        BitmapFactory.Options opts = new BitmapFactory.Options();
-        opts.inSampleSize = sample;
-        Bitmap bmp = BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
-        if (bmp == null) return null;
-        float s = Math.min(1f, (float) PHOTO_MAX_SIDE / Math.max(bmp.getWidth(), bmp.getHeight()));
-        if (s >= 1f) return bmp;
-        Bitmap scaled = Bitmap.createScaledBitmap(bmp,
-                Math.max(1, (int) (bmp.getWidth() * s)),
-                Math.max(1, (int) (bmp.getHeight() * s)), true);
-        if (scaled != bmp) bmp.recycle();
-        return scaled;
+    /** 从 MediaStore Uri 采样解码并缩到 PHOTO_MAX_SIDE，避免原图整张进内存。 */
+    private Bitmap decodePhotoUri(Uri uri) {
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) return null;
+                BitmapFactory.decodeStream(in, null, bounds);
+            }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+            int sample = 1;
+            int longSide = Math.max(bounds.outWidth, bounds.outHeight);
+            while (longSide / (sample * 2) >= PHOTO_MAX_SIDE) sample *= 2;
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            Bitmap bmp;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) return null;
+                bmp = BitmapFactory.decodeStream(in, null, opts);
+            }
+            if (bmp == null) return null;
+            float s = Math.min(1f,
+                    (float) PHOTO_MAX_SIDE / Math.max(bmp.getWidth(), bmp.getHeight()));
+            if (s >= 1f) return bmp;
+            Bitmap scaled = Bitmap.createScaledBitmap(bmp,
+                    Math.max(1, (int) (bmp.getWidth() * s)),
+                    Math.max(1, (int) (bmp.getHeight() * s)), true);
+            if (scaled != bmp) bmp.recycle();
+            return scaled;
+        } catch (Throwable t) {
+            android.util.Log.w("vapor", "解码拍照原图失败: " + t);
+            return null;
+        }
     }
 
     // ---- MediaPlayer 播放（文档4 区块，独立于上面的图片/网络桥）----
@@ -641,7 +660,10 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
         }
         if (android.os.Build.VERSION.SDK_INT >= 31) {
             try {
-                int c = wm.getColor(WallpaperManager.FLAG_SYSTEM);
+                // getColor 是 @SystemApi（公开 SDK 不导出），反射调用并保留兜底。
+                int c = (int) (Integer) WallpaperManager.class
+                        .getMethod("getColor", int.class)
+                        .invoke(wm, WallpaperManager.FLAG_SYSTEM);
                 if (c != 0) {
                     return c | 0xFF000000;
                 }

@@ -35,6 +35,5 @@ android {
 }
 
 dependencies {
-    // 仅取 FileProvider（拍照原图写临时文件需要 content:// 授权）。
-    implementation 'androidx.core:core:1.13.1'
+    // 渲染器 app 尽量零依赖（NativeActivity）
 }

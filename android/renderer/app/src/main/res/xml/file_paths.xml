@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- 相机写原图的临时目录：仅 cache/photos 对外授权。 -->
-<paths xmlns:android="http://schemas.android.com/apk/res/android">
-    <cache-path name="photos" path="photos/" />
-</paths>
