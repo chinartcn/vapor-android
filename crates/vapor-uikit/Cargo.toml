@@ -1,0 +1,14 @@
+[package]
+name = "vapor-uikit"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "UI 宿主底座：rust_widgets（mobile profile）+ Taffy 应用级布局"
+publish = false
+
+[dependencies]
+# 铁律：rust_widgets 迭代快且多为 breaking，必须精确锁版本，禁止 cargo update 跟随。
+rust_widgets = { version = "=4.4.1", default-features = false, features = ["mobile"] }
+# Taffy 只做应用级布局计算，不替换 rust_widgets 内部布局（其无可替换接口）。
+# 注意：仅开 flexbox/grid 会关掉 std 与 taffy_tree，TaffyTree 不可用；必须显式补回。
+taffy = { version = "=0.15.1", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid"] }
