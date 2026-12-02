@@ -27,6 +27,7 @@ __all__ = [
     "Toast", "Vibrator", "Clipboard", "Device", "Battery", "Intent", "Prefs",
     "Context", "AndroidLog", "PackageInfo", "Storage", "launch_route",
     "Permissions", "Location", "Telephony", "Notifications", "MediaBridge",
+    "bridge_call", "BridgeSlot", "ROUTE_SLOT", "PHOTO_SLOT", "AUDIO_ERROR_SLOT",
 ]
 
 
@@ -149,6 +150,22 @@ def call_static(target, name: str, sig: str, args=None, ret="v"):
     return _call(op="call_static", target=int(target), name=name, sig=sig, args=list(args or []), ret=ret)
 
 
+def bridge_call(method: str, sig: str, args=None, ret: str = "v", default=None,
+                host: str = "com/vapor/RendererActivity"):
+    """统一的安全 JNI 静态方法调用。
+
+    所有宿主桥接都必须经过这里：无 SDK / 调用失败一律返回 default，绝不拖垮 UI。
+    """
+    if not available():
+        return default
+    try:
+        cls = find_class(host)
+        res = call_static(cls, method, sig, list(args or []), ret=ret)
+        return res.get("v", default)
+    except Exception:
+        return default
+
+
 def call_method(receiver, name: str, sig: str, args=None, ret="v"):
     return _call(op="call", target=int(receiver), name=name, sig=sig, args=list(args or []), ret=ret)
 
@@ -265,65 +282,101 @@ class MediaBridge:
     @staticmethod
     def decode_wallpaper(max_side: int = 512) -> bytes | None:
         """读系统壁纸 → 缩放到 max_side → ``8 字节头 + RGBA`` bytes。"""
-        if not available():
-            return None
-        try:
-            cls = find_class(MediaBridge.HOST_ACTIVITY)
-            res = call_static(cls, "decodeWallpaper", "(I)Ljava/lang/String;",
-                              [arg_int(int(max_side))], ret="l")
-            return MediaBridge._decode(res.get("v"))
-        except Exception:
-            return None
+        v = bridge_call("decodeWallpaper", "(I)Ljava/lang/String;",
+                        [arg_int(int(max_side))], ret="l", default=None)
+        return MediaBridge._decode(v)
 
     @staticmethod
     def decode_url(url: str, max_side: int = 512) -> bytes | None:
         """下载图片 URL → 缩放 → ``8 字节头 + RGBA`` bytes（供封面等）。"""
-        if not available():
-            return None
-        try:
-            cls = find_class(MediaBridge.HOST_ACTIVITY)
-            res = call_static(cls, "decodeUrlToRgba",
-                              "(Ljava/lang/String;I)Ljava/lang/String;",
-                              [arg_str(url), arg_int(int(max_side))], ret="l")
-            return MediaBridge._decode(res.get("v"))
-        except Exception:
-            return None
+        v = bridge_call("decodeUrlToRgba", "(Ljava/lang/String;I)Ljava/lang/String;",
+                        [arg_str(url), arg_int(int(max_side))], ret="l", default=None)
+        return MediaBridge._decode(v)
 
     @staticmethod
     def take_photo() -> None:
         """调起系统相机；结果由 Activity 存入静态槽，主线程 consume_photo() 取回。"""
-        if not available():
-            return
-        try:
-            cls = find_class(MediaBridge.HOST_ACTIVITY)
-            call_static(cls, "takePhoto", "()V", [], ret="v")
-        except Exception:
-            pass
+        bridge_call("takePhoto", "()V", [], ret="v", default=None)
 
     @staticmethod
     def consume_photo() -> bytes | None:
         """取回并清空拍照结果；无结果返回 None。应在主线程 on_tick 里调用。"""
-        if not available():
-            return None
-        try:
-            cls = find_class(MediaBridge.HOST_ACTIVITY)
-            res = call_static(cls, "consumePhoto", "()Ljava/lang/String;", [], ret="l")
-            return MediaBridge._decode(res.get("v"))
-        except Exception:
-            return None
+        v = bridge_call("consumePhoto", "()Ljava/lang/String;", [], ret="l", default=None)
+        return MediaBridge._decode(v)
 
     @staticmethod
     def http_get(url: str) -> str:
         """Java 侧 GET，返回响应字符串。必须在 core.task 的后台 fn 里调用。"""
-        if not available():
-            return ""
-        try:
-            cls = find_class(MediaBridge.HOST_ACTIVITY)
-            res = call_static(cls, "httpGet", "(Ljava/lang/String;)Ljava/lang/String;",
-                              [arg_str(url)], ret="l")
-            return str(res.get("v") or "")
-        except Exception:
-            return ""
+        return str(bridge_call("httpGet", "(Ljava/lang/String;)Ljava/lang/String;",
+                               [arg_str(url)], ret="l", default="") or "")
+
+    # ---- 音频（MediaPlayer 桥，签名与 RendererActivity 一一对应）----
+
+    @staticmethod
+    def play_audio(url: str) -> None:
+        bridge_call("playAudio", "(Ljava/lang/String;)V", [arg_str(url)], ret="v")
+
+    @staticmethod
+    def pause_audio() -> None:
+        bridge_call("pauseAudio", "()V", [], ret="v")
+
+    @staticmethod
+    def resume_audio() -> None:
+        bridge_call("resumeAudio", "()V", [], ret="v")
+
+    @staticmethod
+    def consume_audio_error() -> str:
+        return str(bridge_call("consumeAudioError", "()Ljava/lang/String;",
+                               [], ret="l", default="") or "")
+
+    @staticmethod
+    def audio_position() -> int:
+        return int(bridge_call("audioPosition", "()I", [], ret="i", default=0) or 0)
+
+    @staticmethod
+    def audio_duration() -> int:
+        return int(bridge_call("audioDuration", "()I", [], ret="i", default=0) or 0)
+
+    @staticmethod
+    def audio_playing() -> bool:
+        return bool(bridge_call("audioPlaying", "()Z", [], ret="b", default=False))
+
+
+class BridgeSlot:
+    """一个 Java 静态槽的 Python 端契约：主线程取回并清空，语义为"一次性事件"。
+
+    ``consume``: Java 侧读后清零的方法名。
+    ``sig``: 该方法的 JNI 签名。
+    ``transform``: 可选，把返回值转成业务值（图片槽传 ``MediaBridge._decode``）。
+
+    调用方必须在主线程 on_tick 里定期 ``get()``；声明与消费收在一处，
+    避免各应用各写一份而漏掉 get 丢事件。
+    """
+
+    __slots__ = ("consume", "sig", "transform", "name")
+
+    def __init__(self, name: str, consume: str, sig: str = "()Ljava/lang/String;",
+                 transform=None):
+        self.name = name
+        self.consume = consume
+        self.sig = sig
+        self.transform = transform
+
+    def get(self, default=None):
+        """取回并清空；无值返回 default。必须在主线程调用。"""
+        v = bridge_call(self.consume, self.sig, [], ret="l", default=None)
+        if v is None or v == "":
+            return default
+        if self.transform is not None:
+            return self.transform(v)
+        return v
+
+
+# 宿主静态槽与 Python 消费端的唯一契约表。新增桥接能力时在此登记一处即可。
+ROUTE_SLOT = BridgeSlot("route", "consumePendingRoute")
+PHOTO_SLOT = BridgeSlot("photo", "consumePhoto",
+                        transform=lambda v: MediaBridge._decode(v))
+AUDIO_ERROR_SLOT = BridgeSlot("audioError", "consumeAudioError")
 
 
 # ---------------------------------------------------------------------------

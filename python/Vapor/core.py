@@ -13,10 +13,12 @@ re-render，没有 vdom。ref 的读写是 O(1) 链表操作。
 
 from __future__ import annotations
 
+import time
 import traceback
 
 from collections import OrderedDict, deque
 from collections.abc import Iterable, Mapping
+from types import SimpleNamespace
 from typing import Any, Callable
 
 from . import _native
@@ -33,7 +35,7 @@ __all__ = [
     "watch", "watch_effect", "effect", "effect_scope", "batch", "untrack",
     "next_tick", "flush_jobs", "provide", "inject", "push_instance", "pop_instance",
     "stats", "spawn", "task", "async_ref", "AsyncRef",
-    "drain_main_queue", "has_pending_async",
+    "drain_main_queue", "has_pending_async", "throttle", "shared_state",
 ]
 
 
@@ -144,6 +146,53 @@ def task(fn, *args, then=None, on_error=None, **kwargs):
     fut = _get_pool().submit(_wrapped)
     fut.add_done_callback(_deliver)
     return fut
+
+
+def throttle(fn, interval: float, now=None):
+    """包装 ``fn``，使 ``interval`` 秒内最多执行一次。
+
+    ``now``: 可选时钟函数（返回秒），便于测试注入；缺省用 time.monotonic。
+    返回对象带 ``.reset()``，供测试/状态重置时清空计时。
+    """
+    last = [None]
+
+    def now_s():
+        return float(now()) if now is not None else time.monotonic()
+
+    def wrapped(*args, **kwargs):
+        t = now_s()
+        if last[0] is not None and t - last[0] < interval:
+            return None
+        last[0] = t
+        return fn(*args, **kwargs)
+
+    def reset():
+        last[0] = None
+
+    wrapped.reset = reset
+    return wrapped
+
+
+def shared_state(factory, reset_hook=None):
+    """模块级单例响应式状态：get() 惰性创建、reset() 重置。
+
+    替代各应用手写的 ``_state = None; get_state(); reset_state()`` 模板。
+    ``factory``: 返回 ``{key: ref(...)}`` 的无参函数。
+    ``reset_hook``: 可选，reset() 前调用（用于停 watch、清轮询等副作用）。
+    """
+    box = {"value": None}
+
+    def get():
+        if box["value"] is None:
+            box["value"] = factory()
+        return box["value"]
+
+    def reset():
+        if reset_hook is not None:
+            reset_hook()
+        box["value"] = None
+
+    return SimpleNamespace(get=get, reset=reset)
 
 
 class AsyncRef:

@@ -16,7 +16,8 @@ from .paint import _paint_node
 from .renderer import Renderer, _warn, flush_dirty, has_pending_dirty
 from .text import apply_pending_font
 
-__all__ = ["App", "on_tick", "create_app", "mount"]
+__all__ = ["App", "on_tick", "off_tick", "persistent_tick",
+           "cancel_persistent_tick", "create_app", "mount"]
 
 
 class App:
@@ -533,6 +534,42 @@ def off_tick(fn):
     if app is None:
         return
     app.off_tick(fn)
+
+
+_persistent_ticks = {}  # name -> (app, fn)
+
+
+def persistent_tick(name: str, fn):
+    """注册常驻到 App 的 tick，不随任何页面组件销毁而注销。
+
+    后台状态是模块级的，轮询就不该绑在页面生命周期上（切页后仍要跑）。
+    同名重复注册对同一 (app, fn) 幂等；App 重建时自动把旧 hook 迁到新 App。
+    """
+    app = App.current
+    if app is None:
+        return None
+    old = _persistent_ticks.get(name)
+    if old is not None:
+        old_app, old_fn = old
+        if old_app is app and old_fn is fn:
+            return fn
+        try:
+            old_app.off_tick(old_fn)
+        except Exception:
+            pass
+    app.on_tick(fn)
+    _persistent_ticks[name] = (app, fn)
+    return fn
+
+
+def cancel_persistent_tick(name: str):
+    """显式注销常驻 tick（一般只在 reset/卸载时用）。"""
+    old = _persistent_ticks.pop(name, None)
+    if old is not None:
+        try:
+            old[0].off_tick(old[1])
+        except Exception:
+            pass
 
 
 def _finish_activity():
