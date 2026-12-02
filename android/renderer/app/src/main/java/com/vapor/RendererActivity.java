@@ -20,7 +20,11 @@ import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.view.animation.AlphaAnimation;
+import android.widget.FrameLayout;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -67,6 +71,9 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
     private volatile boolean running = false;
     /** nativeInit 是否已建立过 GL（区分首次启动 / 切回前台）。 */
     private volatile boolean initialized = false;
+
+    /** 启动期覆盖层：盖住 SurfaceView 的洞，首帧提交后淡出移除。 */
+    private volatile View splashOverlay;
 
     /** 通知点击带来的目标路由；由 Python 通过 consumePendingRoute() 取走并清零。 */
     private static volatile String pendingRoute;
@@ -515,6 +522,10 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
         } catch (IOException e) {
             android.util.Log.e("vapor", "解压 assets 失败", e);
         }
+        // FrameLayout 承载：底层 SurfaceView 会在窗口上挖透明洞，CPython 初始化
+        // 到首帧提交约有数秒空窗；上层用 splash 覆盖层填住，首帧后再淡出。
+        FrameLayout root = new FrameLayout(this);
+
         SurfaceView view = new SurfaceView(this);
         view.getHolder().addCallback(this);
         view.setFocusable(true);
@@ -523,7 +534,45 @@ public class RendererActivity extends Activity implements SurfaceHolder.Callback
             forwardTouch(event);
             return true;
         });
-        setContentView(view);
+        root.addView(view, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        View splash = new View(this);
+        // R 由 aapt2 按 AndroidManifest 的 package（com.vapor.shell）生成，
+        // Java 包名是 com.vapor，需用全限定名引用。
+        splash.setBackgroundResource(com.vapor.shell.R.drawable.splash);
+        root.addView(splash, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        splashOverlay = splash;
+        // 兜底：Python 未通知（旧包 / 启动失败）时也必须撤掉覆盖层，不能永远停在 splash。
+        splash.postDelayed(this::dismissSplash, 10000);
+
+        setContentView(root);
+    }
+
+    /** 首帧渲染完成后由 Python 通过 JNI 调用，撤掉启动覆盖层。 */
+    public static void notifyFirstFrame() {
+        RendererActivity a = activity;
+        if (a != null) a.runOnUiThread(a::dismissSplash);
+    }
+
+    /** 淡出并移除 splash 覆盖层；幂等，重复调用安全。 */
+    private void dismissSplash() {
+        final View overlay = splashOverlay;
+        if (overlay == null) return;
+        splashOverlay = null;
+        AlphaAnimation fade = new AlphaAnimation(1f, 0f);
+        fade.setDuration(220);
+        fade.setFillAfter(true);
+        fade.setAnimationListener(new android.view.animation.Animation.AnimationListener() {
+            @Override public void onAnimationStart(android.view.animation.Animation a) {}
+            @Override public void onAnimationRepeat(android.view.animation.Animation a) {}
+            @Override public void onAnimationEnd(android.view.animation.Animation a) {
+                ViewGroup parent = (ViewGroup) overlay.getParent();
+                if (parent != null) parent.removeView(overlay);
+            }
+        });
+        overlay.startAnimation(fade);
     }
 
     /**

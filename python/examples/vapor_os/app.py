@@ -160,6 +160,12 @@ def build_app(width=None, height=None, *, seed=None, dark=None,
         use_native=use_native, dirty_rects=True,
     )
     app.mount()
+    # 首帧已提交：通知 Java 撤掉启动覆盖层，避免 SurfaceView 挖洞后长时间黑屏。
+    try:
+        from Vapor import sdk
+        sdk.bridge_call("notifyFirstFrame", "()V", ret="v")
+    except Exception:
+        pass
     _play_boot_animation(app)
     _install_launch_route(app)
     if _env_bool("VAPOR_OS_NOTIFY_DEMO"):
