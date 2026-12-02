@@ -151,10 +151,11 @@ def call_static(target, name: str, sig: str, args=None, ret="v"):
 
 
 def bridge_call(method: str, sig: str, args=None, ret: str = "v", default=None,
-                host: str = "com/vapor/RendererActivity"):
+                host: str = "com/vapor/RendererActivity", on_error=None):
     """统一的安全 JNI 静态方法调用。
 
     所有宿主桥接都必须经过这里：无 SDK / 调用失败一律返回 default，绝不拖垮 UI。
+    默认静默；设环境变量 ``VAPOR_BRIDGE_DEBUG=1`` 或传 ``on_error`` 可观测失败。
     """
     if not available():
         return default
@@ -162,7 +163,14 @@ def bridge_call(method: str, sig: str, args=None, ret: str = "v", default=None,
         cls = find_class(host)
         res = call_static(cls, method, sig, list(args or []), ret=ret)
         return res.get("v", default)
-    except Exception:
+    except Exception as exc:
+        if on_error is not None:
+            try:
+                on_error(exc)
+            except Exception:
+                pass
+        elif os.environ.get("VAPOR_BRIDGE_DEBUG"):
+            print(f"[vapor] bridge_call {method} 失败: {exc}", flush=True)
         return default
 
 
@@ -233,14 +241,7 @@ def launch_route() -> str:
     宿主 Activity 在 onCreate/onNewIntent 里把 Intent extra 存进静态字段，
     由 ``consumePendingRoute`` 读取后清零，保证同一条通知只导航一次。
     """
-    if not available():
-        return ""
-    try:
-        cls = find_class("com/vapor/RendererActivity")
-        res = call_static(cls, "consumePendingRoute", "()Ljava/lang/String;", [], ret="l")
-        return str(res.get("v") or "")
-    except Exception:
-        return ""
+    return ROUTE_SLOT.get() or ""
 
 
 class MediaBridge:

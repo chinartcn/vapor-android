@@ -282,8 +282,8 @@ class MdGalleryApp(Component):
 
         def _poll_photo(now):
             try:
-                from ..sdk import MediaBridge
-                data = MediaBridge.consume_photo()
+                from ..sdk import MediaBridge, PHOTO_SLOT
+                data = PHOTO_SLOT.get()
             except Exception:
                 return
             parsed = MediaBridge.split_image(data) if data else None
@@ -1041,9 +1041,9 @@ class MdWallpaperApp(Component):
     def setup(props, ctx):
         def _poll_photo(now):
             try:
-                from ..sdk import MediaBridge
+                from ..sdk import MediaBridge, PHOTO_SLOT
                 from ..vos_base import wallpaper
-                data = MediaBridge.consume_photo()
+                data = PHOTO_SLOT.get()
             except Exception:
                 return
             parsed = MediaBridge.split_image(data) if data else None

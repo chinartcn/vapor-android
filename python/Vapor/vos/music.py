@@ -23,18 +23,20 @@ _POLL_MIN_S = 0.1      # 进度轮询降频：每 100ms 一次，而不是每帧
 _search_ref = None
 _search_stop = None     # core.watch 的停止函数，reset_state 时必须调用
 _cover_gen = 0
-_last_poll = 0.0
+_poll_clock = [0.0]     # 可注入时钟，供 tick_poll(now) 的测试使用
+_poll_allow = core.throttle(lambda: True, _POLL_MIN_S, now=lambda: _poll_clock[0])
 
 
 def _reset_extras():
     """shared_state.reset() 的应用侧清理：停 watch、清搜索/封面/节流游标。"""
-    global _search_ref, _search_stop, _cover_gen, _last_poll
+    global _search_ref, _search_stop, _cover_gen
     if _search_stop is not None:
         _search_stop()
         _search_stop = None
     _search_ref = None
     _cover_gen = 0
-    _last_poll = 0.0
+    _poll_clock[0] = 0.0
+    _poll_allow.reset()
 
 
 _state = core.shared_state(
@@ -284,14 +286,12 @@ def toggle():
 
 def tick_poll(_now=None):
     """轮询进度（100ms 一次）；试听结束自动下一首。"""
-    global _last_poll
     st = get_state()
     if not st["queue"].value:
         return
-    now = time.monotonic() if _now is None else float(_now)
-    if now - _last_poll < _POLL_MIN_S:
+    _poll_clock[0] = time.monotonic() if _now is None else float(_now)
+    if not _poll_allow():          # core.throttle：100ms 内最多轮询一次
         return
-    _last_poll = now
     # 播放失败：Java 侧记录错误 → 本帧停表并跳到下一首，避免 UI 永远"正在播放"。
     err = _java("consumeAudioError", "()Ljava/lang/String;", ret="l", default="") or ""
     if err:

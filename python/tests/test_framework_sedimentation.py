@@ -77,6 +77,33 @@ def test_media_bridge_methods_use_expected_signatures(monkeypatch):
     ]
 
 
+def test_launch_route_uses_route_slot(monkeypatch):
+    calls = []
+
+    def fake(method, sig, args=None, ret="v", default=None, host=None):
+        calls.append((method, ret))
+        return "/music"
+
+    monkeypatch.setattr(sdk, "bridge_call", fake)
+    assert sdk.launch_route() == "/music"
+    assert calls == [("consumePendingRoute", "l")]
+
+
+def test_launch_route_empty_when_no_slot_value(monkeypatch):
+    monkeypatch.setattr(sdk, "bridge_call",
+                        lambda *a, **kw: kw.get("default"))
+    assert sdk.launch_route() == ""
+
+
+def test_photo_slot_is_wired_in_apps():
+    """防止 PHOTO_SLOT 再次退化为死代码：相册/壁纸拍照必须走槽。"""
+    import pathlib
+    src = pathlib.Path(sdk.__file__).with_name("vos").joinpath("apps.py").read_text("utf-8")
+    assert "PHOTO_SLOT.get()" in src
+    assert src.count("PHOTO_SLOT.get()") == 2
+    assert sdk.PHOTO_SLOT.transform is not None
+
+
 # --------------------------------------------------------------- BridgeSlot
 
 def test_bridge_slot_get_and_transform(monkeypatch):
